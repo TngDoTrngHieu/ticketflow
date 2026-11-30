@@ -11,10 +11,11 @@ export type Reservation = {
   seatIds: string[]; expiresAt: string; serverTime: string; totalMinor: string; currency: 'VND';
   bookingId: string | null;
 };
-type ReservationRow = Omit<Reservation, 'expiresAt' | 'serverTime' | 'bookingId'> & { expiresAt: Date; serverTime: Date };
+type ReservationRow = Omit<Reservation, 'expiresAt' | 'serverTime'> & { expiresAt: Date; serverTime: Date };
 
 const ownedReservation = `SELECT id, event_id AS "eventId", status, expires_at AS "expiresAt",
        clock_timestamp() AS "serverTime", total_minor::text AS "totalMinor", currency,
+       (SELECT id FROM bookings WHERE reservation_id = reservations.id) AS "bookingId",
        ARRAY(SELECT seat_id FROM reservation_items WHERE reservation_id = reservations.id ORDER BY seat_id) AS "seatIds"
        FROM reservations WHERE id = $1 AND user_id = $2`;
 
@@ -30,7 +31,7 @@ function missing() {
 }
 
 function serialize(row: ReservationRow): Reservation {
-  return { ...row, expiresAt: row.expiresAt.toISOString(), serverTime: row.serverTime.toISOString(), bookingId: null };
+  return { ...row, expiresAt: row.expiresAt.toISOString(), serverTime: row.serverTime.toISOString() };
 }
 
 @Injectable()
@@ -88,6 +89,7 @@ export class ReservationService {
           const response = serialize({
             id: created.id, eventId, status: 'HELD', seatIds, expiresAt: sale.expires_at,
             serverTime: sale.server_time, totalMinor: total.toString(), currency: sale.currency,
+            bookingId: null,
           });
           await storeResponse(client, scope, 201, response);
           return response;

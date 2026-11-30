@@ -19,6 +19,7 @@ services:
       APP_ORIGIN: ${APP_ORIGIN:-http://127.0.0.1:5173}
       AUTH_JWT_SECRET: ${AUTH_JWT_SECRET:-}
       DEMO_PAYMENTS_ENABLED: ${DEMO_PAYMENTS_ENABLED:-false}
+      SIM_WEBHOOK_SECRET: ${SIM_WEBHOOK_SECRET:-}
     ports:
       - "127.0.0.1:${API_PORT:-3000}:3000"
     depends_on:

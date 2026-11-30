@@ -62,8 +62,13 @@ export class SimulatorDelivery implements OnModuleInit, OnApplicationShutdown {
 
   private async run(pool: Pool, endpoint: URL, secret: string) {
     const { signal } = this.stop;
+    let reconcileAt = 0;
     while (!signal.aborted) {
       try {
+        if (Date.now() >= reconcileAt) {
+          reconcileAt = Date.now() + 60_000;
+          await this.reconcile(pool);
+        }
         const { rows: [job] } = await pool.query<Delivery>(claim);
         if (job && !signal.aborted) {
           await this.deliver(pool, endpoint, secret, job);
@@ -76,6 +81,15 @@ export class SimulatorDelivery implements OnModuleInit, OnApplicationShutdown {
         if (!signal.aborted) throw error;
       });
     }
+  }
+
+  private async reconcile(pool: Pool) {
+    const { rows: [stale] } = await pool.query<{ count: string }>(
+      `SELECT count(*) FROM payments payment
+       WHERE payment.status = 'PENDING' AND payment.created_at <= statement_timestamp() - INTERVAL '10 minutes'
+         AND NOT EXISTS (SELECT FROM simulator_results result WHERE result.provider_ref = payment.provider_ref)`,
+    );
+    if (stale.count !== '0') this.logger.warn(`${stale.count} pending simulator payments have no outcome after 10 minutes`);
   }
 
   private async deliver(pool: Pool, endpoint: URL, secret: string, job: Delivery) {

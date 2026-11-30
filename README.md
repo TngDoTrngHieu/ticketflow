@@ -71,7 +71,9 @@ Chủ lượt giữ gửi `POST /api/v1/reservations/{reservationId}/cancel` đ�
 
 Gửi `POST /api/v1/reservations/{reservationId}/checkout` với header `Idempotency-Key` và body rỗng. Mỗi lượt giữ có một payment. Dùng `GET /api/v1/payments/{paymentId}` để đọc trạng thái mới nhất.
 
-Endpoint `POST /api/v1/demo/payments/{paymentId}/result` cần `DEMO_PAYMENTS_ENABLED=true`. Gửi `{"result":"SUCCEEDED","delaySeconds":0}` hoặc `FAILED`. Worker gửi cùng event ID đến `SIM_WEBHOOK_URL` mỗi lần retry và ký HMAC-SHA256 dạng hex trên `timestamp + "." + rawBody` với `SIM_WEBHOOK_SECRET`. Ở mốc này, bộ test dùng HTTP fixture nhận callback. API xác nhận và phát vé nằm ở mốc kế tiếp.
+Endpoint `POST /api/v1/demo/payments/{paymentId}/result` cần `DEMO_PAYMENTS_ENABLED=true`. Gửi `{"result":"SUCCEEDED","delaySeconds":0}` hoặc `FAILED`. Cấu hình cùng `SIM_WEBHOOK_SECRET` dài ít nhất 32 ký tự trên API và worker. Worker giữ nguyên event ID và raw body khi retry, ký HMAC-SHA256 dạng hex trên `timestamp + "." + rawBody`. Khi chạy Compose, callback mặc định trỏ đến API nội bộ. Khi chạy API và worker ngoài Compose, đặt `SIM_WEBHOOK_URL=http://127.0.0.1:3000/api/v1/payments/webhooks/simulator`.
+
+Sau callback thành công trong hạn, đọc `GET /api/v1/me/bookings` hoặc `GET /api/v1/bookings/{bookingId}` để lấy vé. Nếu hold đã hết hạn hoặc bị hủy, payment thành `REFUNDED` và hệ thống ghi một bản hoàn tiền giả lập. Worker tiếp tục gửi kết quả chưa được nhận và cảnh báo khi payment chờ hơn 10 phút mà simulator chưa có kết quả.
 
 ### Kiểm tra restart và lưu dữ liệu
 

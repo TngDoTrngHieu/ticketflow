@@ -5,7 +5,7 @@ import { readApiEnv } from './env';
 
 async function bootstrap() {
   const { host, port } = readApiEnv(process.env);
-  const app = await NestFactory.create(AppModule);
+  const app = await NestFactory.create(AppModule, { rawBody: true });
   app.enableShutdownHooks();
   await app.listen(port, host);
 }
