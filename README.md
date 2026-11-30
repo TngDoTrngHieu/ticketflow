@@ -164,3 +164,29 @@ Smoke giữ ghế, thanh toán mô phỏng và hậu kiểm một vé cùng mộ
 Kết quả ở `artifacts/load/`, hoặc chỉ định thư mục qua đối số thứ hai. Mỗi thư mục chứa `setup.json`, `k6-summary.json` và `sql-verification.json`. Đọc riêng `iterations.rate` và `http_reqs.rate`. `seat_conflicts` là xung đột dự kiến; `throttled`, `backpressure` và `unexpected_errors` báo lỗi riêng. Dùng cùng Docker resources và chạy ít nhất ba lần trước khi trích một con số vào CV.
 
 **Lần chạy local ngày 30/11/2026.** Smoke tạo một booking, một vé và một thông báo. Hot trả một 201 và 49 xung đột ghế. Mixed chạy 1.801 iterations với 1.981 HTTP requests, 360 xung đột dự kiến, 0 lỗi ngoài kỳ vọng và 0 dropped iterations. PostgreSQL xác nhận 90 booking, 90 vé, 90 thông báo và không có vi phạm trong truy vấn hậu kiểm. p95 của request giữ ghế là 9,72 ms trong lần chạy này. Đây là số liệu của một lần đo Docker local. [Smoke](tests/load/reports/local-smoke) · [Hot](tests/load/reports/local-hot) · [Mixed](tests/load/reports/local-mixed)
+
+### Staging AWS
+
+[Release and stage](.github/workflows/release.yml) build ba target `backend`, `migrate`, `web` trên `main`, đẩy lên GHCR và lưu bundle có ba image digest. API và worker dùng chung backend digest. Bước AWS chỉ chạy khi biến repository `TICKETFLOW_STAGING_ENABLED=true`. Workflow staging tuần tự qua AWS OIDC và Systems Manager. Caddy cấp chứng chỉ HTTPS; chỉ cổng 80 và 443 được publish. API, worker, PostgreSQL, Redis và RabbitMQ hoạt động trong mạng Compose.
+
+Chuẩn bị lần deploy đầu tiên theo các bước sau.
+
+1. Chuẩn bị một EC2 Linux amd64 có Docker Compose v2.24.4 trở lên, AWS CLI, SSM Agent và `flock`. Trỏ DNS đến host, cho phép cổng 80/443 trong security group và quản trị qua SSM. Cấu hình `docker login ghcr.io` cho user root với quyền kéo package nếu repository private.
+2. Tạo GitHub environment `staging` chỉ cho `main`. IAM trust cho `token.actions.githubusercontent.com:aud=sts.amazonaws.com` và `sub=repo:OWNER/REPO:environment:staging`. Deploy role chỉ cần ghi prefix S3 `releases/`, gửi `AWS-RunShellScript` đến EC2 đã chọn và đọc trạng thái command. Instance role cần SSM Agent, đọc prefix đó và giải mã đúng SecureString. Đặt budget và mã hóa bucket release.
+3. Tạo Parameter Store SecureString dạng dotenv từ `.env.example`, thay toàn bộ khóa/mật khẩu mẫu. Đặt `STAGING_SITE` bằng hostname, `APP_ORIGIN=https://<hostname>`, bật `DEMO_PAYMENTS_ENABLED=true`, và giữ URL PostgreSQL, Redis, RabbitMQ theo tên service nội bộ. Đặt `STAGING_SEED_ADMIN=true`, `TICKETFLOW_ADMIN_EMAIL` và `TICKETFLOW_ADMIN_PASSWORD` để cấp một admin staging dành riêng cho smoke. Lệnh seed chạy lặp lại vẫn giữ mật khẩu cũ.
+4. Trong environment `staging`, đặt `STAGING_ROLE_ARN`, `STAGING_AWS_REGION`, `STAGING_BUCKET`, `STAGING_INSTANCE_ID`, `STAGING_ENV_PARAMETER`, `STAGING_URL` và `STAGING_SMOKE_ADMIN_EMAIL`. Lưu mật khẩu đã cấp ở `STAGING_SMOKE_ADMIN_PASSWORD` dạng GitHub environment secret. Bật biến repository rồi chạy workflow từ `main`.
+
+Workflow khóa rollout trên host, kiểm tra digest, sao lưu PostgreSQL, chạy migration một lần rồi khởi động application. Smoke dùng dữ liệu tổng hợp riêng, kiểm tra HTTPS, cookie Secure, hold, thanh toán mô phỏng, vé và thông báo. Staging dành riêng cho demo trên một EC2; triển khai có thể gián đoạn ngắn và nhiều lần smoke sẽ để lại dữ liệu tổng hợp. Dùng volume backup bền vững và lịch copy mã hóa ra ngoài host trước khi duy trì staging lâu dài. [AWS Systems Manager Run Command](https://docs.aws.amazon.com/systems-manager/latest/userguide/run-command.html) · [Caddy Automatic HTTPS](https://caddyserver.com/docs/automatic-https)
+
+```bash
+# Trên staging qua phiên SSM, điền thư mục bundle release đã xác minh.
+state=/opt/ticketflow
+release="$state/releases/<commit-sha>"
+"$release/db-maintenance.sh" backup "$release" "$state"
+"$release/db-maintenance.sh" verify-restore "$release" "$state" "$state/backups/<dump-file>"
+"$state/releases/<previous-sha>/deploy.sh" "$state/releases/<previous-sha>" "$state" rollback-compatible
+```
+
+`verify-restore` khôi phục vào một database tạm riêng, đọc số migration, booking, vé và thông báo rồi dọn database đó. Chỉ dùng `rollback-compatible` sau khi đã kiểm tra binary cũ tương thích schema mới. Trường hợp khác cần forward fix hoặc quy trình restore có chấp nhận mất dữ liệu.
+
+Đã kiểm tra bằng registry và TLS cục bộ trước khi cấu hình AWS. Kết quả đó chỉ xác minh Compose, migration, smoke, backup/restore và rollback tương thích trên stack thử nghiệm. Chưa đo RPO/RTO và chưa xác minh deploy đến tài khoản AWS thật.

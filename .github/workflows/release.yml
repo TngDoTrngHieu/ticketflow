@@ -1,0 +1,76 @@
+name: Release and stage
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 24
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Build and publish immutable images
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker buildx create --use
+          bash infra/staging/publish.sh "$RUNNER_TEMP/ticketflow-release"
+          tar -C "$RUNNER_TEMP/ticketflow-release" -czf "$RUNNER_TEMP/ticketflow-release.tar.gz" .
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: ticketflow-release
+          path: ${{ runner.temp }}/ticketflow-release.tar.gz
+          if-no-files-found: error
+
+  deploy:
+    if: github.ref == 'refs/heads/main' && vars.TICKETFLOW_STAGING_ENABLED == 'true'
+    needs: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: staging
+    concurrency:
+      group: ticketflow-staging
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: ticketflow-release
+          path: ${{ runner.temp }}
+      - uses: aws-actions/configure-aws-credentials@61cd5800c18cd650d23785df9484e8ff76655acf # v6
+        with:
+          role-to-assume: ${{ vars.STAGING_ROLE_ARN }}
+          aws-region: ${{ vars.STAGING_AWS_REGION }}
+      - name: Roll out via SSM
+        env:
+          STAGING_AWS_REGION: ${{ vars.STAGING_AWS_REGION }}
+          STAGING_BUCKET: ${{ vars.STAGING_BUCKET }}
+          STAGING_INSTANCE_ID: ${{ vars.STAGING_INSTANCE_ID }}
+          STAGING_ENV_PARAMETER: ${{ vars.STAGING_ENV_PARAMETER }}
+        run: bash infra/staging/rollout-ssm.sh "$RUNNER_TEMP/ticketflow-release.tar.gz"
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version-file: .node-version
+      - name: Smoke booking over public HTTPS
+        env:
+          STAGING_URL: ${{ vars.STAGING_URL }}
+          STAGING_SMOKE_ADMIN_EMAIL: ${{ vars.STAGING_SMOKE_ADMIN_EMAIL }}
+          STAGING_SMOKE_ADMIN_PASSWORD: ${{ secrets.STAGING_SMOKE_ADMIN_PASSWORD }}
+        run: node infra/staging/smoke.mjs
