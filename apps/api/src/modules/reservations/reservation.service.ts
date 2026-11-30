@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { randomInt } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
+import type { PoolClient } from 'pg';
 import { AuthProblem as ApiProblem } from '../auth/auth-problem';
 import { DatabaseService } from '../database/database.service';
 import { claimRequest, hashRequest, storeResponse } from './idempotency';
@@ -11,6 +12,11 @@ export type Reservation = {
   bookingId: string | null;
 };
 type ReservationRow = Omit<Reservation, 'expiresAt' | 'serverTime' | 'bookingId'> & { expiresAt: Date; serverTime: Date };
+
+const ownedReservation = `SELECT id, event_id AS "eventId", status, expires_at AS "expiresAt",
+       clock_timestamp() AS "serverTime", total_minor::text AS "totalMinor", currency,
+       ARRAY(SELECT seat_id FROM reservation_items WHERE reservation_id = reservations.id ORDER BY seat_id) AS "seatIds"
+       FROM reservations WHERE id = $1 AND user_id = $2`;
 
 const retryable = new Set(['40001', '40P01', '55P03']);
 
@@ -96,13 +102,41 @@ export class ReservationService {
 
   async findOwned(userId: string, reservationId: string): Promise<Reservation> {
     const [row] = await this.database.query<ReservationRow>(
-      `SELECT id, event_id AS "eventId", status, expires_at AS "expiresAt",
-              clock_timestamp() AS "serverTime", total_minor::text AS "totalMinor", currency,
-              ARRAY(SELECT seat_id FROM reservation_items WHERE reservation_id = reservations.id ORDER BY seat_id) AS "seatIds"
-       FROM reservations WHERE id = $1 AND user_id = $2`,
-      [reservationId, userId],
+      ownedReservation, [reservationId, userId],
     );
     if (!row) throw missing();
     return serialize(row);
+  }
+
+  async cancel(userId: string, reservationId: string): Promise<Reservation> {
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      try {
+        const row = await this.database.transaction(async client => {
+          await client.query("SET LOCAL lock_timeout = '800ms'");
+          return this.cancelLocked(client, userId, reservationId);
+        });
+        if (row.status === 'EXPIRED') throw new ApiProblem(409, 'HOLD_EXPIRED', 'Reservation hold has expired');
+        if (row.status === 'CONFIRMED') throw new ApiProblem(409, 'RESERVATION_FINALIZED', 'Reservation has been confirmed');
+        return serialize(row);
+      } catch (error) {
+        if (!isRetryable(error)) throw error;
+        if (attempt < 2) await sleep(randomInt(15, 60) + attempt * 20);
+      }
+    }
+    throw new ApiProblem(503, 'RETRYABLE_BUSY', 'Reservation is busy, retry cancellation');
+  }
+
+  private async cancelLocked(client: PoolClient, userId: string, reservationId: string): Promise<ReservationRow> {
+    const values = [reservationId, userId];
+    const { rows: [locked] } = await client.query<ReservationRow>(`${ownedReservation} FOR UPDATE`, values);
+    if (!locked) throw missing();
+    if (locked.status !== 'HELD') return locked;
+
+    await client.query('SELECT lock_reservation_inventory($1)', [reservationId]);
+    await client.query(`SELECT release_reservation(id, CASE WHEN clock_timestamp() >= expires_at
+        THEN 'EXPIRED'::reservation_status ELSE 'CANCELLED'::reservation_status END)
+        FROM reservations WHERE id = $1`, [reservationId]);
+    const { rows: [released] } = await client.query<ReservationRow>(ownedReservation, values);
+    return released;
   }
 }

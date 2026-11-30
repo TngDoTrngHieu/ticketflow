@@ -4,9 +4,9 @@ import { NestFactory } from '@nestjs/core';
 import { WorkerModule } from './worker.module';
 
 async function bootstrap() {
-  const app = await NestFactory.createApplicationContext(WorkerModule);
+  const app = await NestFactory.createApplicationContext(WorkerModule, { abortOnError: false });
+  app.enableShutdownHooks();
   Logger.log('Worker context initialized', 'Worker');
-  await app.close();
 }
 
 void bootstrap().catch((error: unknown) => {

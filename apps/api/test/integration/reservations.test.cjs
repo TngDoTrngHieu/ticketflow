@@ -1,5 +1,7 @@
 require('reflect-metadata');
-const { execSync } = require('node:child_process');
+const { execSync, spawn } = require('node:child_process');
+const { once } = require('node:events');
+const { setTimeout: delay } = require('node:timers/promises');
 const { resolve } = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { NestFactory } = require('@nestjs/core');
@@ -98,6 +100,108 @@ function hold(eventId, seatIds, buyer = buyers[0], key = randomUUID()) {
   return http.post(`${api}/events/${eventId}/reservations`).set('Authorization', buyer.token)
     .set('Idempotency-Key', key).send({ seatIds });
 }
+
+function cancel(id, buyer = buyers[0]) {
+  return http.post(`${api}/reservations/${id}/cancel`).set('Authorization', buyer.token);
+}
+
+test('only the owner cancels a hold, and repeated cancellation preserves a new hold', async () => {
+  const { event, seats } = await fixture(2);
+  const { body: original } = await hold(event.id, seats).expect(201);
+  await cancel(original.id, buyers[1]).expect(404);
+  const { body: cancelled } = await cancel(original.id).expect(200);
+  expect(cancelled).toMatchObject({ id: original.id, status: 'CANCELLED', seatIds: [...seats].sort() });
+  const { body: next } = await hold(event.id, seats, buyers[1]).expect(201);
+  await cancel(original.id).expect(200);
+  const { rows } = await pool.query('SELECT DISTINCT status, reservation_id FROM event_seats WHERE event_id = $1', [event.id]);
+  expect(rows).toEqual([{ status: 'HELD', reservation_id: next.id }]);
+});
+
+test('cancelling at or after expiry commits the release and returns HOLD_EXPIRED', async () => {
+  const { event, seats } = await fixture(1);
+  const { body } = await hold(event.id, seats).expect(201);
+  await pool.query('UPDATE reservations SET expires_at = clock_timestamp() WHERE id = $1', [body.id]);
+  const expired = await cancel(body.id).expect(409).expect('Content-Type', /problem\+json/);
+  expect(expired.body.code).toBe('HOLD_EXPIRED');
+  const replay = await cancel(body.id).expect(409);
+  expect(replay.body.code).toBe('HOLD_EXPIRED');
+  await hold(event.id, seats, buyers[1]).expect(201);
+});
+
+test('sweep includes an exact deadline and competing sweeps recover the claim from a terminated session', async () => {
+  const { event, seats } = await fixture(2);
+  const { body: first } = await hold(event.id, [seats[0]]).expect(201);
+  const { body: second } = await hold(event.id, [seats[1]]).expect(201);
+  const claimant = await pool.connect();
+  let disconnected = false;
+  claimant.on('error', () => {});
+  try {
+    await claimant.query('BEGIN');
+    await claimant.query("SELECT set_config('ticketflow.test_reservation', $1, true)", [first.id]);
+    // The cutoff and expires_at are exactly equal within this top-level statement.
+    await claimant.query(`DO $$
+      DECLARE target uuid := current_setting('ticketflow.test_reservation')::uuid;
+      BEGIN
+        UPDATE reservations SET expires_at = statement_timestamp() WHERE id = target;
+        IF expire_next_reservation() IS DISTINCT FROM target THEN
+            RAISE EXCEPTION 'Expected the exact deadline to be eligible';
+        END IF;
+      END $$`);
+    await pool.query('UPDATE reservations SET expires_at = clock_timestamp() WHERE id = $1', [second.id]);
+    const { rows: [independent] } = await pool.query('SELECT expire_next_reservation() AS id');
+    expect(independent.id).toBe(second.id);
+    const { rows: [stillHeld] } = await pool.query('SELECT status FROM event_seats WHERE event_id = $1 AND seat_id = $2', [event.id, seats[0]]);
+    expect(stillHeld.status).toBe('HELD');
+    const { rows: [{ pid }] } = await claimant.query('SELECT pg_backend_pid() AS pid');
+    const { rows: [{ terminated }] } = await pool.query('SELECT pg_terminate_backend($1, 5000) AS terminated', [pid]);
+    disconnected = true;
+    expect(terminated).toBe(true);
+  } finally {
+    if (!disconnected) await claimant.query('ROLLBACK');
+    claimant.release(disconnected);
+  }
+  await pool.query('UPDATE reservations SET expires_at = clock_timestamp() WHERE id = $1', [first.id]);
+  const attempts = await Promise.all(Array.from({ length: 2 }, () => pool.query('SELECT expire_next_reservation() AS id')));
+  expect(attempts.flatMap(result => result.rows.map(row => row.id)).filter(Boolean)).toEqual([first.id]);
+  await hold(event.id, seats, buyers[2]).expect(201);
+});
+
+test('sweeper catches backlog after restart and retries inventory lock contention', async () => {
+  const { event, seats } = await fixture(1);
+  const { body } = await hold(event.id, seats).expect(201);
+  const blocker = await pool.connect();
+  let worker;
+  let exited;
+  let output = '';
+  try {
+    await pool.query('UPDATE reservations SET expires_at = clock_timestamp() WHERE id = $1', [body.id]);
+    await blocker.query('BEGIN');
+    await blocker.query('SELECT seat_id FROM event_seats WHERE event_id = $1 FOR UPDATE', [event.id]);
+    worker = spawn(process.execPath, [resolve(__dirname, '../../../worker/dist/main.js')], {
+      env: { ...process.env, RESERVATION_SWEEP_INTERVAL_MS: '50' },
+    });
+    exited = once(worker, 'close');
+    worker.stdout.on('data', data => { output += String(data); });
+    worker.stderr.on('data', data => { output += String(data); });
+    for (let i = 0; !output.includes('Reservation sweep failed') && i < 250; i += 1) await delay(20);
+    expect(output).toContain('Reservation sweep failed');
+    await blocker.query('ROLLBACK');
+    let status;
+    for (let i = 0; i < 250; i += 1) {
+      const { rows: [reservation] } = await pool.query('SELECT status FROM reservations WHERE id = $1', [body.id]);
+      status = reservation.status;
+      if (status === 'EXPIRED') break;
+      await delay(20);
+    }
+    expect(status).toBe('EXPIRED');
+    await hold(event.id, seats, buyers[1]).expect(201);
+  } finally {
+    await blocker.query('ROLLBACK');
+    blocker.release();
+    worker?.kill();
+    await exited;
+  }
+}, 20_000);
 
 test('only one of fifty buyers holds the same seat and it has a matching item', async () => {
   const { event, seats } = await fixture(1);

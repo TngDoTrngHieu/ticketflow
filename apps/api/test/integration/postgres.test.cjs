@@ -29,7 +29,7 @@ afterAll(async () => {
   }
 });
 
-test('upgrades the previous catalog schema once and reports readiness independently of liveness', async () => {
+test('upgrades the previous reservation schema once and reports readiness independently of liveness', async () => {
   const migrate = (command = 'pnpm db:migrate:deploy') =>
     execSync(command, {
       cwd: workspaceRoot,
@@ -41,12 +41,11 @@ test('upgrades the previous catalog schema once and reports readiness independen
   migrate('pnpm --filter @ticketflow/database exec prisma migrate resolve --applied 20261130000000_baseline');
   const pool = new Pool({ connectionString: database.getConnectionUri() });
   try {
-    const previousMigration = resolve(workspaceRoot, 'packages/database/prisma/migrations/20261130000100_auth_sessions/migration.sql');
-    await pool.query(readFileSync(previousMigration, 'utf8'));
-    migrate('pnpm --filter @ticketflow/database exec prisma migrate resolve --applied 20261130000100_auth_sessions');
-    const catalogMigration = resolve(workspaceRoot, 'packages/database/prisma/migrations/20261130000200_catalog/migration.sql');
-    await pool.query(readFileSync(catalogMigration, 'utf8'));
-    migrate('pnpm --filter @ticketflow/database exec prisma migrate resolve --applied 20261130000200_catalog');
+    for (const previous of ['20261130000100_auth_sessions', '20261130000200_catalog', '20261130000300_reservations']) {
+      const migration = resolve(workspaceRoot, 'packages/database/prisma/migrations', previous, 'migration.sql');
+      await pool.query(readFileSync(migration, 'utf8'));
+      migrate(`pnpm --filter @ticketflow/database exec prisma migrate resolve --applied ${previous}`);
+    }
     const priorBuyer = 'previous-buyer@example.test';
     await pool.query('INSERT INTO users (email_normalized, password_hash) VALUES ($1, $2)', [priorBuyer, 'fixture-only']);
     await pool.query('INSERT INTO venues (name) VALUES ($1)', ['Previous venue']);
@@ -64,6 +63,7 @@ test('upgrades the previous catalog schema once and reports readiness independen
       { migration_name: '20261130000100_auth_sessions' },
       { migration_name: '20261130000200_catalog' },
       { migration_name: '20261130000300_reservations' },
+      { migration_name: '20261130000400_reservation_expiry' },
     ]);
   } finally {
     await pool.end();
