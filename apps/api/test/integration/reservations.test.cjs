@@ -3,7 +3,8 @@ const { execSync, spawn } = require('node:child_process');
 const { once } = require('node:events');
 const { setTimeout: delay } = require('node:timers/promises');
 const { resolve } = require('node:path');
-const { randomUUID } = require('node:crypto');
+const { createHmac, randomUUID } = require('node:crypto');
+const { createServer } = require('node:http');
 const { NestFactory } = require('@nestjs/core');
 const { PostgreSqlContainer } = require('@testcontainers/postgresql');
 const jwt = require('jsonwebtoken');
@@ -17,6 +18,7 @@ const initialEnv = {
   DATABASE_URL: process.env.DATABASE_URL,
   APP_ORIGIN: process.env.APP_ORIGIN,
   AUTH_JWT_SECRET: process.env.AUTH_JWT_SECRET,
+  DEMO_PAYMENTS_ENABLED: process.env.DEMO_PAYMENTS_ENABLED,
 };
 let pg;
 let app;
@@ -30,6 +32,7 @@ beforeAll(async () => {
   process.env.DATABASE_URL = pg.getConnectionUri();
   process.env.APP_ORIGIN = 'http://127.0.0.1:5173';
   process.env.AUTH_JWT_SECRET = secret;
+  process.env.DEMO_PAYMENTS_ENABLED = 'false';
   execSync('pnpm db:migrate:deploy', {
     cwd: resolve(__dirname, '../../../..'), env: { ...process.env }, stdio: 'pipe', timeout: 30_000,
   });
@@ -104,6 +107,129 @@ function hold(eventId, seatIds, buyer = buyers[0], key = randomUUID()) {
 function cancel(id, buyer = buyers[0]) {
   return http.post(`${api}/reservations/${id}/cancel`).set('Authorization', buyer.token);
 }
+
+function checkout(id, buyer = buyers[0], key = randomUUID()) {
+  return http.post(`${api}/reservations/${id}/checkout`).set('Authorization', buyer.token).set('Idempotency-Key', key);
+}
+
+function simulate(id, body, buyer = buyers[0]) {
+  return http.post(`${api}/demo/payments/${id}/result`).set('Authorization', buyer.token).send(body);
+}
+
+test('checkout serializes different keys, scopes reads and retains idempotency response', async () => {
+  const { event, seats } = await fixture(2);
+  const { body: reservation } = await hold(event.id, seats).expect(201);
+  const key = randomUUID();
+  await checkout(reservation.id, buyers[1]).expect(404);
+  const [{ body: first }, { body: second }] = await Promise.all([
+    checkout(reservation.id, buyers[0], key).expect(200),
+    checkout(reservation.id).send({}).expect(200),
+  ]);
+  expect(first).toEqual(second);
+  expect(first).toMatchObject({ reservationId: reservation.id, amountMinor: '300000', status: 'PENDING' });
+  const { rows } = await pool.query('SELECT id FROM payments WHERE reservation_id = $1', [reservation.id]);
+  expect(rows).toEqual([{ id: first.id }]);
+  await http.get(`${api}/payments/${first.id}`).set('Authorization', buyers[1].token).expect(404);
+  await pool.query("UPDATE payments SET status = 'FAILED' WHERE id = $1", [first.id]);
+  await http.get(`${api}/payments/${first.id}`).set('Authorization', buyers[0].token)
+    .expect(200, { ...first, status: 'FAILED' });
+  await checkout(reservation.id, buyers[0], key).expect(200, first);
+  const failed = await checkout(reservation.id).expect(409);
+  expect(failed.body.code).toBe('PAYMENT_FAILED');
+  const { event: otherEvent, seats: otherSeats } = await fixture(1);
+  const { body: otherReservation } = await hold(otherEvent.id, otherSeats).expect(201);
+  const mismatch = await checkout(otherReservation.id, buyers[0], key).expect(409);
+  expect(mismatch.body.code).toBe('IDEMPOTENCY_KEY_REUSED');
+  await pool.query('UPDATE reservations SET expires_at = clock_timestamp() WHERE id = $1', [otherReservation.id]);
+  const expired = await checkout(otherReservation.id).expect(409);
+  expect(expired.body.code).toBe('HOLD_EXPIRED');
+});
+
+test('simulator flag, ownership and result replay with canonical delay', async () => {
+  const { event, seats } = await fixture(1);
+  const { body: reservation } = await hold(event.id, seats).expect(201);
+  const { body: payment } = await checkout(reservation.id).expect(200);
+  const input = { result: 'FAILED', delaySeconds: 600 };
+  await simulate(payment.id, input).expect(404);
+  process.env.DEMO_PAYMENTS_ENABLED = 'true';
+  try {
+    await simulate(payment.id, input, buyers[1]).expect(404);
+    await simulate(payment.id, { ...input, delaySeconds: 601 }).expect(400);
+    const [{ body: first }, { body: second }] = await Promise.all([
+      simulate(payment.id, input).expect(202), simulate(payment.id, input).expect(202),
+    ]);
+    expect(second).toEqual(first);
+    const changed = await simulate(payment.id, { ...input, delaySeconds: 1 }).expect(409);
+    expect(changed.body.code).toBe('RESULT_ALREADY_SET');
+    const { rows: [scheduled] } = await pool.query(`SELECT
+      EXTRACT(EPOCH FROM occurred_at - statement_timestamp())::int AS remaining, result
+      FROM simulator_results WHERE provider_event_id = $1`, [first.eventId]);
+    expect(scheduled.result).toBe('FAILED');
+    expect(scheduled.remaining).toBeGreaterThan(580);
+  } finally {
+    process.env.DEMO_PAYMENTS_ENABLED = 'false';
+  }
+});
+
+test('worker retries a signed simulator callback using the same event and raw body', async () => {
+  const { event, seats } = await fixture(1);
+  const { body: reservation } = await hold(event.id, seats).expect(201);
+  const { body: payment } = await checkout(reservation.id).expect(200);
+  const callbackSecret = 'a-fixture-only-simulator-signing-key';
+  const deliveries = [];
+  const receiver = createServer(async (incoming, outgoing) => {
+    const chunks = [];
+    for await (const chunk of incoming) chunks.push(chunk);
+    deliveries.push({ headers: incoming.headers, body: Buffer.concat(chunks), url: incoming.url });
+    outgoing.writeHead(deliveries.length === 1 ? 503 : 200).end();
+  });
+  receiver.listen(0, '127.0.0.1');
+  await once(receiver, 'listening');
+  let worker;
+  let exited;
+  process.env.DEMO_PAYMENTS_ENABLED = 'true';
+  try {
+    const { body: result } = await simulate(payment.id, { result: 'SUCCEEDED' }).expect(202);
+    await simulate(payment.id, { result: 'SUCCEEDED', delaySeconds: 0 }).expect(202, result);
+    worker = spawn(process.execPath, [resolve(__dirname, '../../../worker/dist/main.js')], {
+      env: {
+        ...process.env, SIM_WEBHOOK_SECRET: callbackSecret,
+        SIM_WEBHOOK_URL: `http://127.0.0.1:${receiver.address().port}/api/v1/payments/webhooks/simulator`,
+      },
+      stdio: 'ignore',
+    });
+    exited = once(worker, 'close');
+    let delivered;
+    for (let i = 0; i < 120; i += 1) {
+      const { rows: [row] } = await pool.query(
+        'SELECT delivered_at, delivery_attempts FROM simulator_results WHERE provider_event_id = $1', [result.eventId],
+      );
+      if (row.delivered_at) {
+        delivered = row;
+        break;
+      }
+      await delay(100);
+    }
+    expect(delivered?.delivery_attempts).toBe(2);
+    expect(deliveries).toHaveLength(2);
+    expect(deliveries[0].body.equals(deliveries[1].body)).toBe(true);
+    expect(deliveries[0].headers['x-sim-timestamp']).not.toBe(deliveries[1].headers['x-sim-timestamp']);
+    for (const call of deliveries) {
+      expect(call.url).toBe('/api/v1/payments/webhooks/simulator');
+      const timestamp = call.headers['x-sim-timestamp'];
+      const expected = createHmac('sha256', callbackSecret).update(`${timestamp}.`).update(call.body).digest('hex');
+      expect(call.headers['x-sim-signature']).toBe(expected);
+      expect(JSON.parse(call.body)).toMatchObject({
+        eventId: result.eventId, status: 'SUCCEEDED', amountMinor: payment.amountMinor, currency: payment.currency,
+      });
+    }
+  } finally {
+    process.env.DEMO_PAYMENTS_ENABLED = 'false';
+    worker?.kill();
+    await exited;
+    await new Promise((resolve, reject) => receiver.close(error => error ? reject(error) : resolve()));
+  }
+}, 20_000);
 
 test('only the owner cancels a hold, and repeated cancellation preserves a new hold', async () => {
   const { event, seats } = await fixture(2);

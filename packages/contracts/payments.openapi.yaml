@@ -1,0 +1,114 @@
+openapi: 3.0.3
+info:
+  title: TicketFlow Payments API
+  version: 0.1.0
+servers:
+  - url: /api/v1
+security:
+  - bearerAccess: []
+paths:
+  /reservations/{reservationId}/checkout:
+    post:
+      operationId: checkoutReservation
+      parameters:
+        - { name: reservationId, in: path, required: true, schema: { type: string, format: uuid } }
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema: { type: string, minLength: 1, maxLength: 128, pattern: '^[A-Za-z0-9._~-]+$' }
+      requestBody:
+        content:
+          application/json:
+            schema: { type: object, additionalProperties: false }
+      responses:
+        '200': { $ref: '#/components/responses/Payment' }
+        '400': { $ref: '#/components/responses/Problem' }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '409':
+          description: HOLD_EXPIRED, RESERVATION_FINALIZED, PAYMENT_FAILED or IDEMPOTENCY_KEY_REUSED.
+          content:
+            application/problem+json:
+              schema: { $ref: './reservations.openapi.yaml#/components/schemas/Problem' }
+        '503': { $ref: '#/components/responses/Problem' }
+  /payments/{paymentId}:
+    get:
+      operationId: readOwnPayment
+      parameters:
+        - { name: paymentId, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200': { $ref: '#/components/responses/Payment' }
+        '400': { $ref: '#/components/responses/Problem' }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '503': { $ref: '#/components/responses/Problem' }
+  /demo/payments/{paymentId}/result:
+    post:
+      operationId: simulateOwnPayment
+      parameters:
+        - { name: paymentId, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [result]
+              additionalProperties: false
+              properties:
+                result: { type: string, enum: [SUCCEEDED, FAILED] }
+                delaySeconds: { type: integer, minimum: 0, maximum: 600, default: 0 }
+      responses:
+        '202':
+          description: Result scheduled. Replaying the same input returns the original event ID.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [eventId]
+                properties:
+                  eventId: { type: string, format: uuid }
+        '400': { $ref: '#/components/responses/Problem' }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '409':
+          description: RESULT_ALREADY_SET.
+          content:
+            application/problem+json:
+              schema: { $ref: './reservations.openapi.yaml#/components/schemas/Problem' }
+        '503': { $ref: '#/components/responses/Problem' }
+components:
+  securitySchemes:
+    bearerAccess: { type: http, scheme: bearer, bearerFormat: JWT }
+  schemas:
+    Payment:
+      type: object
+      required: [id, reservationId, status, amountMinor, currency]
+      properties:
+        id: { type: string, format: uuid }
+        reservationId: { type: string, format: uuid }
+        status: { type: string, enum: [PENDING, FAILED, SUCCEEDED, REFUNDED] }
+        amountMinor: { type: string, pattern: '^[0-9]+$' }
+        currency: { type: string, enum: [VND] }
+    SimulatorCallback:
+      type: object
+      required: [eventId, providerRef, status, amountMinor, currency, occurredAt]
+      additionalProperties: false
+      properties:
+        eventId: { type: string, format: uuid }
+        providerRef: { type: string, format: uuid }
+        status: { type: string, enum: [SUCCEEDED, FAILED] }
+        amountMinor: { type: string, pattern: '^[0-9]+$' }
+        currency: { type: string, enum: [VND] }
+        occurredAt: { type: string, format: date-time }
+  responses:
+    Payment:
+      description: Payment for the caller's reservation.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Payment' }
+    Problem:
+      $ref: './reservations.openapi.yaml#/components/responses/Problem'

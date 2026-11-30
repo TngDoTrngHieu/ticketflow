@@ -41,7 +41,8 @@ test('upgrades the previous reservation schema once and reports readiness indepe
   migrate('pnpm --filter @ticketflow/database exec prisma migrate resolve --applied 20261130000000_baseline');
   const pool = new Pool({ connectionString: database.getConnectionUri() });
   try {
-    for (const previous of ['20261130000100_auth_sessions', '20261130000200_catalog', '20261130000300_reservations']) {
+    for (const previous of ['20261130000100_auth_sessions', '20261130000200_catalog',
+      '20261130000300_reservations', '20261130000400_reservation_expiry']) {
       const migration = resolve(workspaceRoot, 'packages/database/prisma/migrations', previous, 'migration.sql');
       await pool.query(readFileSync(migration, 'utf8'));
       migrate(`pnpm --filter @ticketflow/database exec prisma migrate resolve --applied ${previous}`);
@@ -64,6 +65,7 @@ test('upgrades the previous reservation schema once and reports readiness indepe
       { migration_name: '20261130000200_catalog' },
       { migration_name: '20261130000300_reservations' },
       { migration_name: '20261130000400_reservation_expiry' },
+      { migration_name: '20261130000500_payments' },
     ]);
   } finally {
     await pool.end();

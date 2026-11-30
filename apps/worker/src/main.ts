@@ -11,5 +11,6 @@ async function bootstrap() {
 
 void bootstrap().catch((error: unknown) => {
   console.error(error);
-  process.exitCode = 1;
+  // A module may already be polling when another module fails to initialize.
+  process.exit(1);
 });
