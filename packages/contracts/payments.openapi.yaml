@@ -31,6 +31,7 @@ paths:
           content:
             application/problem+json:
               schema: { $ref: './reservations.openapi.yaml#/components/schemas/Problem' }
+        '429': { $ref: './reservations.openapi.yaml#/components/responses/RateLimited' }
         '503': { $ref: '#/components/responses/Problem' }
   /payments/{paymentId}:
     get:

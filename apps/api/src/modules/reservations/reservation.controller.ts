@@ -5,6 +5,7 @@ import { CurrentUser, RequireRoles } from '../auth/access.guard';
 import { AuthProblem as ApiProblem } from '../auth/auth-problem';
 import type { AuthUser } from '../auth/auth.store';
 import { ownerScope } from '../auth/ownership';
+import { RateLimitService } from '../redis/rate-limit.service';
 import { ReservationService } from './reservation.service';
 
 const uuid = z.uuid().transform(value => value.toLowerCase());
@@ -22,7 +23,7 @@ function parse<Schema extends z.ZodType>(schema: Schema, value: unknown): z.outp
 @Controller('api/v1')
 @RequireRoles('BUYER')
 export class ReservationController {
-  constructor(private readonly reservations: ReservationService) {}
+  constructor(private readonly reservations: ReservationService, private readonly limits: RateLimitService) {}
 
   @Post('events/:eventId/reservations')
   async hold(
@@ -32,9 +33,12 @@ export class ReservationController {
     @Headers('idempotency-key') key: string | undefined,
     @Res({ passthrough: true }) response: Response,
   ) {
-    const result = await this.reservations.hold(
-      ownerScope(user).userId, parse(uuid, eventId), parse(holdInput, body).seatIds, parse(keyInput, key),
-    );
+    const userId = ownerScope(user).userId;
+    const scopedEvent = parse(uuid, eventId);
+    const { seatIds } = parse(holdInput, body);
+    const idempotencyKey = parse(keyInput, key);
+    await this.limits.hold(userId);
+    const result = await this.reservations.hold(userId, scopedEvent, seatIds, idempotencyKey);
     response.location(`/api/v1/reservations/${result.id}`);
     return result;
   }

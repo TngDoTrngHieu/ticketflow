@@ -16,6 +16,8 @@ services:
       <<: *database-url
       API_HOST: 0.0.0.0
       API_PORT: "3000"
+      TRUST_PROXY_HOPS: ${TRUST_PROXY_HOPS:-1}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379}
       APP_ORIGIN: ${APP_ORIGIN:-http://127.0.0.1:5173}
       AUTH_JWT_SECRET: ${AUTH_JWT_SECRET:-}
       DEMO_PAYMENTS_ENABLED: ${DEMO_PAYMENTS_ENABLED:-false}

@@ -1,6 +1,6 @@
-import { Body, Controller, Get, Header, Headers, HttpCode, Post, Res, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Header, Headers, HttpCode, Post, Req, Res, UseGuards } from '@nestjs/common';
 import { parse } from 'cookie';
-import type { CookieOptions, Response } from 'express';
+import type { CookieOptions, Request, Response } from 'express';
 import { AccessGuard, CurrentUser } from './access.guard';
 import { AuthService } from './auth.service';
 import type { AuthUser } from './auth.store';
@@ -28,8 +28,11 @@ export class AuthController {
   @Post('auth/login')
   @HttpCode(200)
   @Header('Cache-Control', 'no-store')
-  async login(@Body() body: unknown, @Headers('origin') origin: string | undefined, @Res({ passthrough: true }) response: Response) {
-    const result = await this.auth.login(body, origin);
+  async login(
+    @Body() body: unknown, @Headers('origin') origin: string | undefined,
+    @Req() request: Request, @Res({ passthrough: true }) response: Response,
+  ) {
+    const result = await this.auth.login(body, origin, request.ip ?? request.socket.remoteAddress ?? 'unknown');
     response.cookie(cookieName, result.refreshToken, { ...cookieOptions(result.secure), expires: result.expiresAt });
     return result.body;
   }
