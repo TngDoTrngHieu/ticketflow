@@ -1,5 +1,6 @@
 require('reflect-metadata');
 const { execSync } = require('node:child_process');
+const { readFileSync } = require('node:fs');
 const { resolve } = require('node:path');
 const { NestFactory } = require('@nestjs/core');
 const { PostgreSqlContainer } = require('@testcontainers/postgresql');
@@ -28,7 +29,7 @@ afterAll(async () => {
   }
 });
 
-test('upgrades from the no-op baseline once and reports readiness independently of liveness', async () => {
+test('upgrades the previous auth schema once and reports readiness independently of liveness', async () => {
   const migrate = (command = 'pnpm db:migrate:deploy') =>
     execSync(command, {
       cwd: workspaceRoot,
@@ -38,16 +39,24 @@ test('upgrades from the no-op baseline once and reports readiness independently 
     });
 
   migrate('pnpm --filter @ticketflow/database exec prisma migrate resolve --applied 20261130000000_baseline');
-  migrate();
-  migrate();
   const pool = new Pool({ connectionString: database.getConnectionUri() });
   try {
+    const previousMigration = resolve(workspaceRoot, 'packages/database/prisma/migrations/20261130000100_auth_sessions/migration.sql');
+    await pool.query(readFileSync(previousMigration, 'utf8'));
+    migrate('pnpm --filter @ticketflow/database exec prisma migrate resolve --applied 20261130000100_auth_sessions');
+    const priorBuyer = 'previous-buyer@example.test';
+    await pool.query('INSERT INTO users (email_normalized, password_hash) VALUES ($1, $2)', [priorBuyer, 'fixture-only']);
+    migrate();
+    migrate();
+    const { rows: customers } = await pool.query('SELECT email_normalized FROM users WHERE email_normalized = $1', [priorBuyer]);
+    expect(customers).toEqual([{ email_normalized: priorBuyer }]);
     const { rows } = await pool.query(
       'SELECT migration_name FROM "_prisma_migrations" WHERE finished_at IS NOT NULL AND rolled_back_at IS NULL ORDER BY migration_name',
     );
     expect(rows).toEqual([
       { migration_name: '20261130000000_baseline' },
       { migration_name: '20261130000100_auth_sessions' },
+      { migration_name: '20261130000200_catalog' },
     ]);
   } finally {
     await pool.end();
