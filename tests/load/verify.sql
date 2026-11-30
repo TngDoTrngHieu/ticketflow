@@ -23,6 +23,7 @@ SELECT json_build_object(
   'tickets', (SELECT count(*) FROM tickets),
   'bookings', (SELECT count(*) FROM bookings),
   'notifications', (SELECT count(*) FROM notifications),
+  'pendingSimulator', (SELECT count(*) FROM simulator_results WHERE delivered_at IS NULL),
   'pendingOutbox', (SELECT count(*) FROM outbox_events WHERE published_at IS NULL),
   'overdue', (SELECT count(*) FROM reservations WHERE status = 'HELD' AND expires_at <= statement_timestamp()),
   'oldestOverdueSeconds', (SELECT coalesce(extract(epoch FROM max(statement_timestamp() - expires_at)), 0)

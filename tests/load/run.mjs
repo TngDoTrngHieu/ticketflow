@@ -56,7 +56,8 @@ function signedBuyer(id) {
 async function drain() {
   for (let attempt = 0; attempt < 45; attempt += 1) {
     const state = database('verify.sql');
-    if (state.notifications === state.bookings && state.pendingOutbox === 0 && state.overdue === 0
+    if (state.notifications === state.bookings && state.pendingOutbox === 0
+      && state.pendingSimulator === 0 && state.overdue === 0
       && (scenario !== 'smoke' || state.notifications === 1) && (scenario !== 'mixed' || state.bookings > 0)) return state;
     await delay(1000);
   }
@@ -90,7 +91,7 @@ try {
     k6ExitCode: result,
   });
   const invalid = state.soldTicketMismatches || state.inconsistentBookings || state.duplicateNotifications
-    || state.overdue || state.pendingOutbox || state.bookings !== state.notifications
+    || state.overdue || state.pendingOutbox || state.pendingSimulator || state.bookings !== state.notifications
     || (scenario === 'hot' && (state.reservations !== 1 || state.held !== 1))
     || (scenario === 'smoke' && (state.bookings !== 1 || state.tickets !== 1))
     || (scenario === 'mixed' && state.bookings === 0);

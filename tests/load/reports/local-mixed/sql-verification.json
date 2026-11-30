@@ -1,0 +1,14 @@
+{
+  "reservations": 1441,
+  "held": 1351,
+  "sold": 90,
+  "tickets": 90,
+  "bookings": 90,
+  "notifications": 90,
+  "pendingOutbox": 0,
+  "overdue": 0,
+  "oldestOverdueSeconds": 0,
+  "soldTicketMismatches": 0,
+  "inconsistentBookings": 0,
+  "duplicateNotifications": 0
+}
