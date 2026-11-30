@@ -3,6 +3,7 @@ import { verify } from '@node-rs/argon2';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import jwt from 'jsonwebtoken';
 import { z } from 'zod';
+import { RateLimitService } from '../redis/rate-limit.service';
 import { hashPassword, parseCredentials } from './auth-credentials';
 import { AuthProblem } from './auth-problem';
 import { AuthStore, type AuthUser } from './auth.store';
@@ -25,7 +26,7 @@ export class AuthService {
   private readonly secret = process.env.AUTH_JWT_SECRET;
   private readonly origin = process.env.APP_ORIGIN;
 
-  constructor(private readonly store: AuthStore) {}
+  constructor(private readonly store: AuthStore, private readonly limits: RateLimitService) {}
 
   async register(input: unknown) {
     this.settings();
@@ -33,10 +34,11 @@ export class AuthService {
     return this.store.register(email, await hashPassword(password));
   }
 
-  async login(input: unknown, origin: string | undefined) {
+  async login(input: unknown, origin: string | undefined, ip: string) {
     const settings = this.settings();
     if (origin !== undefined) this.requireOrigin(origin);
     const { email, password } = parseCredentials(input);
+    await this.limits.login(ip, email);
     const foundUser = await this.store.findByEmail(email);
     if (!foundUser) await hashPassword(password);
     if (!foundUser || !(await verify(foundUser.password_hash, password))) {

@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { AuthProblem as ApiProblem } from '../auth/auth-problem';
 import { DatabaseService } from '../database/database.service';
+import { CatalogCache } from '../redis/catalog-cache';
 import type { CreateEventInput, CreateSeatsInput } from './catalog.input';
 
 type Venue = { id: string; name: string };
@@ -22,7 +23,7 @@ function missing() {
 
 @Injectable()
 export class CatalogService {
-  constructor(private readonly database: DatabaseService) {}
+  constructor(private readonly database: DatabaseService, private readonly cache: CatalogCache) {}
 
   async createVenue(name: string): Promise<Venue> {
     const [venue] = await this.database.query<Venue>('INSERT INTO venues (name) VALUES ($1) RETURNING id, name', [name]);
@@ -65,7 +66,7 @@ export class CatalogService {
   }
 
   async publish(id: string): Promise<CatalogEvent> {
-    return this.database.transaction(async client => {
+    const event = await this.database.transaction(async client => {
       const { rows: [event] } = await client.query<CatalogEvent>(
         `SELECT ${eventFields} FROM events WHERE id = $1 FOR UPDATE`, [id],
       );
@@ -90,6 +91,8 @@ export class CatalogService {
       );
       return published;
     });
+    await this.cache.invalidate();
+    return event;
   }
 
   async listEvents(limit: number, after: { startsAt: string; id: string } | null) {

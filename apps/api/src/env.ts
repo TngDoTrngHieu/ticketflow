@@ -13,3 +13,9 @@ export function readApiEnv(env: NodeJS.ProcessEnv) {
 
   return { host, port };
 }
+
+export function readTrustedProxyHops(env: NodeJS.ProcessEnv) {
+  const value = env.TRUST_PROXY_HOPS ?? '0';
+  if (value !== '0' && value !== '1') throw new Error('TRUST_PROXY_HOPS must be 0 or 1.');
+  return Number(value);
+}

@@ -4,13 +4,14 @@ const { readFileSync } = require('node:fs');
 const { once } = require('node:events');
 const { setTimeout: delay } = require('node:timers/promises');
 const { resolve } = require('node:path');
-const { createHmac, randomUUID } = require('node:crypto');
+const { createHash, createHmac, randomUUID } = require('node:crypto');
 const { createServer } = require('node:http');
 const { createServer: createTcpServer, connect: connectTcp } = require('node:net');
 const { NestFactory } = require('@nestjs/core');
 const { PostgreSqlContainer } = require('@testcontainers/postgresql');
 const { GenericContainer, Wait } = require('testcontainers');
 const { connect: connectAmqp } = require('amqplib');
+const { createClient: createRedisClient } = require('@redis/client');
 const jwt = require('jsonwebtoken');
 const { Pool } = require('pg');
 const request = require('supertest');
@@ -29,6 +30,7 @@ const initialEnv = {
   DEMO_PAYMENTS_ENABLED: process.env.DEMO_PAYMENTS_ENABLED,
   SIM_WEBHOOK_SECRET: process.env.SIM_WEBHOOK_SECRET,
   AMQP_URL: process.env.AMQP_URL,
+  REDIS_URL: process.env.REDIS_URL,
 };
 let pg;
 let app;
@@ -45,6 +47,7 @@ beforeAll(async () => {
   process.env.DEMO_PAYMENTS_ENABLED = 'false';
   process.env.SIM_WEBHOOK_SECRET = signingKey;
   delete process.env.AMQP_URL;
+  delete process.env.REDIS_URL;
   execSync('pnpm db:migrate:deploy', {
     cwd: resolve(__dirname, '../../../..'), env: { ...process.env }, stdio: 'pipe', timeout: 30_000,
   });
@@ -95,7 +98,7 @@ function authToken(id) {
   return `Bearer ${jwt.sign({}, secret, { algorithm: 'HS256', issuer: 'ticketflow', audience: 'ticketflow-api', subject: id, expiresIn: 900 })}`;
 }
 
-async function fixture(seatCount = 3, { venueId, closed = false } = {}) {
+async function fixture(seatCount = 3, { venueId, closed = false, publish = true } = {}) {
   let seats;
   if (!venueId) {
     const { body: venue } = await http.post(`${api}/admin/venues`).set('Authorization', admin)
@@ -115,7 +118,7 @@ async function fixture(seatCount = 3, { venueId, closed = false } = {}) {
     saleEndsAt: time(closed ? -1_000 : 3_600_000), startsAt: time(7_200_000),
     priceMinor: '150000', currency: 'VND',
   }).expect(201);
-  await http.post(`${api}/admin/events/${event.id}/publish`).set('Authorization', admin).expect(200);
+  if (publish) await http.post(`${api}/admin/events/${event.id}/publish`).set('Authorization', admin).expect(200);
   return { event, seats, venueId };
 }
 
@@ -163,6 +166,102 @@ async function waitFor(probe, label, timeout = 15_000) {
   }
   throw new Error(`Timed out waiting for ${label}`);
 }
+
+test('Redis catalog TTL and invalidation preserve current inventory, atomic quotas and safe outage behavior', async () => {
+  let container = await new GenericContainer('redis:7.4-alpine')
+    .withExposedPorts(6379).withWaitStrategy(Wait.forLogMessage(/Ready to accept connections/)).start();
+  const url = `redis://${container.getHost()}:${container.getMappedPort(6379)}`;
+  const redis = createRedisClient({ url });
+  redis.on('error', () => {});
+  process.env.REDIS_URL = url;
+  let protectedApp;
+  try {
+    await redis.connect();
+    protectedApp = await NestFactory.create(AppModule, { logger: false, abortOnError: false, rawBody: true });
+    await protectedApp.listen(0, '127.0.0.1');
+    const protectedHttp = request(protectedApp.getHttpServer());
+    const { event, seats } = await fixture(1, { publish: false });
+    const list = () => protectedHttp.get(`${api}/events?limit=100`).expect(200);
+    await waitFor(async () => {
+      const response = await list();
+      expect(response.body.items.some(item => item.id === event.id)).toBe(false);
+      return (await redis.keys('tf:catalog:0:*')).length > 0;
+    }, 'catalog cache connection');
+    await protectedHttp.post(`${api}/admin/events/${event.id}/publish`).set('Authorization', admin).expect(200);
+    const refreshed = await list();
+    expect(refreshed.body.items.some(item => item.id === event.id)).toBe(true);
+    const detail = () => protectedHttp.get(`${api}/events/${event.id}`).expect(200);
+    await detail();
+    const version = await redis.get('tf:catalog:generation');
+    const digest = createHash('sha256').update(JSON.stringify(['event', event.id])).digest('hex');
+    const cacheKey = `tf:catalog:${version}:${digest}`;
+    const ttl = await redis.ttl(cacheKey);
+    expect(ttl).toBeGreaterThan(0);
+    expect(ttl).toBeLessThanOrEqual(15);
+    await pool.query("UPDATE events SET title = 'New catalog title' WHERE id = $1", [event.id]);
+    expect((await detail()).body.title).toBe(event.title);
+    await redis.pExpire(cacheKey, 100);
+    await waitFor(async () => !(await redis.exists(cacheKey)), 'catalog cache TTL');
+    expect((await detail()).body.title).toBe('New catalog title');
+
+    const buyer = buyers[6];
+    const holdKey = randomUUID();
+    const holdSeat = () => protectedHttp.post(`${api}/events/${event.id}/reservations`)
+      .set('Authorization', buyer.token).set('Idempotency-Key', holdKey).send({ seatIds: seats });
+    const holds = await Promise.all(Array.from({ length: 13 }, holdSeat));
+    expect(holds.filter(response => response.status === 201)).toHaveLength(12);
+    const limited = holds.filter(response => response.status === 429);
+    expect(limited).toHaveLength(1);
+    expect(limited[0].body.code).toBe('RATE_LIMITED');
+    expect(Number(limited[0].headers['retry-after'])).toBeGreaterThan(0);
+    await assertResponse('reservations.openapi.yaml', '/events/{eventId}/reservations', 'post', limited[0]);
+    const [quota] = await redis.keys('tf:limit:hold:*');
+    expect(await redis.pTTL(quota)).toBeGreaterThan(0);
+    await redis.pExpire(quota, 100);
+    await waitFor(async () => !(await redis.exists(quota)), 'hold quota TTL');
+    const { body: reservation } = await holdSeat().expect(201);
+    const map = await protectedHttp.get(`${api}/events/${event.id}/seats`).expect(200);
+    expect(map.body.items[0].status).toBe('HELD');
+
+    const key = randomUUID();
+    const pay = () => protectedHttp.post(`${api}/reservations/${reservation.id}/checkout`)
+      .set('Authorization', buyer.token).set('Idempotency-Key', key);
+    const checkouts = await Promise.all(Array.from({ length: 11 }, pay));
+    expect(checkouts.filter(result => result.status === 200)).toHaveLength(10);
+    expect(checkouts.filter(result => result.status === 429)).toHaveLength(1);
+    const { body: payment } = checkouts.find(result => result.status === 200);
+    const { rows: [{ provider_ref: providerRef }] } = await pool.query('SELECT provider_ref FROM payments WHERE id = $1', [payment.id]);
+    await callback({
+      eventId: randomUUID(), providerRef, status: 'SUCCEEDED', amountMinor: payment.amountMinor,
+      currency: payment.currency, occurredAt: new Date().toISOString(),
+    }).expect(200, { disposition: 'CONFIRMED' });
+
+    const login = (email = 'rate-login@example.test') => protectedHttp.post(`${api}/auth/login`)
+      .send({ email, password: 'fixture-only-password' });
+    for (let attempt = 0; attempt < 5; attempt += 1) await login().expect(401);
+    const normalizedLimit = await login('RATE-LOGIN@example.test').expect(429);
+    expect(normalizedLimit.body.code).toBe('RATE_LIMITED');
+    expect(Number(normalizedLimit.headers['retry-after'])).toBeGreaterThan(0);
+    expect((await redis.keys('tf:limit:login-account:*'))[0]).not.toContain('rate-login');
+
+    redis.destroy();
+    await container.stop();
+    container = undefined;
+    await waitFor(async () => (await holdSeat()).status === 503, 'failed-closed hold');
+    await pay().expect(503);
+    await login().expect(503);
+    expect((await detail()).body.title).toBe('New catalog title');
+    const sold = await protectedHttp.get(`${api}/events/${event.id}/seats`).expect(200);
+    expect(sold.body.items[0].status).toBe('SOLD');
+    const bookings = await protectedHttp.get(`${api}/me/bookings`).set('Authorization', buyer.token).expect(200);
+    expect(bookings.body.items[0].reservationId).toBe(reservation.id);
+  } finally {
+    delete process.env.REDIS_URL;
+    if (redis.isOpen) redis.destroy();
+    await protectedApp?.close();
+    await container?.stop();
+  }
+}, 60_000);
 
 async function notifyFixture({ deferred = false } = {}) {
   const { event, reservation, payload } = await paymentFixture(1, buyers[3]);

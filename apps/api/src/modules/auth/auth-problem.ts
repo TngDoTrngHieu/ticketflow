@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import type { Response } from 'express';
 
 export class AuthProblem extends HttpException {
-  constructor(status: number, readonly code: string, readonly title: string) {
+  constructor(status: number, readonly code: string, readonly title: string, readonly retryAfter?: number) {
     super(title, status);
   }
 }
@@ -14,6 +14,7 @@ export class AuthProblemFilter implements ExceptionFilter<AuthProblem> {
     const response = host.switchToHttp().getResponse<Response>();
     const requestId = randomUUID();
     response.setHeader('X-Request-Id', requestId);
+    if (problem.retryAfter !== undefined) response.setHeader('Retry-After', problem.retryAfter);
     response.status(problem.getStatus()).type('application/problem+json').json({
       type: `urn:ticketflow:problem:${problem.code.toLowerCase().replaceAll('_', '-')}`,
       title: problem.title,

@@ -83,6 +83,14 @@ Sau callback thành công trong hạn, đọc `GET /api/v1/me/bookings` hoặc `
 
 Booking vẫn được ghi khi broker gián đoạn. Worker gửi lại các bản ghi outbox chưa được xác nhận. Consumer dùng message ID để tránh tạo thông báo trùng, thử lại lỗi tạm qua ba quorum queue có TTL và đưa bản lỗi cuối đến `notifications.v1.dlq`. Khi đưa bản đã sửa từ DLQ về lại, giữ nguyên message ID và đặt lại attempt. [RabbitMQ publisher confirms](https://www.rabbitmq.com/docs/4.2/confirms) · [RabbitMQ quorum queues](https://www.rabbitmq.com/docs/4.2/quorum-queues)
 
+### Redis và giới hạn request
+
+Khi có `REDIS_URL`, API cache danh sách và chi tiết sự kiện công khai trong 15 giây. Publish làm mới cache ngay sau commit. Nếu Redis gián đoạn, catalog đọc PostgreSQL. Seat map, reservation, payment và booking đọc PostgreSQL trong mọi trường hợp.
+
+Mỗi tài khoản được thử đăng nhập 5 lần/phút và mỗi IP 30 lần/phút. Mỗi buyer được tạo hold 12 lần và checkout 10 lần trong các cửa sổ 10 giây. Khi hết quota, API trả `429` và `Retry-After` theo giây. Nếu đã cấu hình Redis nhưng kết nối lỗi, ba thao tác được giới hạn trả `503`. Có thể bỏ trống `REDIS_URL` khi chạy API riêng cho phát triển.
+
+Compose đặt `TRUST_PROXY_HOPS=1` cho Nginx và bind cổng API trên loopback. Giữ giá trị mặc định `0` khi API nhận request trực tiếp. Nginx thay `X-Forwarded-For` bằng địa chỉ thực của kết nối và giới hạn tốc độ cùng kích thước body cho webhook simulator. [Redis INCR](https://redis.io/docs/latest/commands/incr/) · [Nginx limit_req](https://nginx.org/en/docs/http/ngx_http_limit_req_module.html)
+
 ### Kiểm tra restart và lưu dữ liệu
 
 Chạy trên stack local. Các lệnh sau tạo một marker riêng trong từng dịch vụ. PostgreSQL dùng tài khoản và tên DB mặc định trong `.env.example`.

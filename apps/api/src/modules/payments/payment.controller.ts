@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { CurrentUser, RequireRoles } from '../auth/access.guard';
 import { AuthProblem as ApiProblem } from '../auth/auth-problem';
 import type { AuthUser } from '../auth/auth.store';
+import { RateLimitService } from '../redis/rate-limit.service';
 import { PaymentService } from './payment.service';
 
 const uuid = z.uuid().transform(value => value.toLowerCase());
@@ -22,18 +23,21 @@ function parse<Schema extends z.ZodType>(schema: Schema, value: unknown): z.outp
 @Controller('api/v1')
 @RequireRoles('BUYER')
 export class PaymentController {
-  constructor(private readonly payments: PaymentService) {}
+  constructor(private readonly payments: PaymentService, private readonly limits: RateLimitService) {}
 
   @Post('reservations/:reservationId/checkout')
   @HttpCode(200)
-  checkout(
+  async checkout(
     @CurrentUser() user: AuthUser,
     @Param('reservationId') id: string,
     @Headers('idempotency-key') key: string | undefined,
     @Body() body: unknown,
   ) {
     parse(empty, body === undefined ? {} : body);
-    return this.payments.checkout(user.id, parse(uuid, id), parse(keyInput, key));
+    const reservationId = parse(uuid, id);
+    const idempotencyKey = parse(keyInput, key);
+    await this.limits.checkout(user.id);
+    return this.payments.checkout(user.id, reservationId, idempotencyKey);
   }
 
   @Get('payments/:paymentId')

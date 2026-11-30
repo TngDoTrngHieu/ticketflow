@@ -50,6 +50,7 @@ paths:
           content:
             application/problem+json:
               schema: { $ref: '#/components/schemas/Problem' }
+        '429': { $ref: '#/components/responses/RateLimited' }
         '503': { $ref: '#/components/responses/Problem' }
   /reservations/{reservationId}:
     get:
@@ -117,6 +118,15 @@ components:
         code: { type: string }
         requestId: { type: string, format: uuid }
   responses:
+    RateLimited:
+      description: Request quota exceeded.
+      headers:
+        Retry-After:
+          required: true
+          schema: { type: integer, minimum: 1 }
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
     Problem:
       description: Reservation request failed.
       content:

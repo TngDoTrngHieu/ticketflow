@@ -1,12 +1,13 @@
 import { Body, Controller, Get, HttpCode, Param, Post, Query } from '@nestjs/common';
 import { CurrentUser, RequireRoles } from '../auth/access.guard';
 import type { AuthUser } from '../auth/auth.store';
+import { CatalogCache } from '../redis/catalog-cache';
 import { eventInput, parseCatalogInput, parseEventList, seatsInput, uuidInput, venueInput } from './catalog.input';
 import { CatalogService } from './catalog.service';
 
 @Controller('api/v1')
 export class CatalogController {
-  constructor(private readonly catalog: CatalogService) {}
+  constructor(private readonly catalog: CatalogService, private readonly cache: CatalogCache) {}
 
   @Post('admin/venues')
   @RequireRoles('ADMIN')
@@ -42,12 +43,13 @@ export class CatalogController {
   @Get('events')
   list(@Query() query: unknown) {
     const { limit, after } = parseEventList(query);
-    return this.catalog.listEvents(limit, after);
+    return this.cache.read(['events', limit, after], () => this.catalog.listEvents(limit, after));
   }
 
   @Get('events/:eventId')
   event(@Param('eventId') id: string) {
-    return this.catalog.getEvent(parseCatalogInput(uuidInput, id));
+    const eventId = parseCatalogInput(uuidInput, id);
+    return this.cache.read(['event', eventId], () => this.catalog.getEvent(eventId));
   }
 
   @Get('events/:eventId/seats')
