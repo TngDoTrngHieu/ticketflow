@@ -1,0 +1,43 @@
+openapi: 3.0.3
+info:
+  title: TicketFlow Notifications API
+  version: 0.1.0
+servers:
+  - url: /api/v1
+security:
+  - bearerAccess: []
+paths:
+  /me/notifications:
+    get:
+      operationId: listOwnNotifications
+      parameters:
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 20 } }
+        - { name: cursor, in: query, schema: { type: string, maxLength: 180 } }
+      responses:
+        '200':
+          description: Page of notifications belonging to the authenticated buyer.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, nextCursor]
+                properties:
+                  items: { type: array, items: { $ref: '#/components/schemas/Notification' } }
+                  nextCursor: { type: string, nullable: true }
+        '400': { $ref: './reservations.openapi.yaml#/components/responses/Problem' }
+        '401': { $ref: './reservations.openapi.yaml#/components/responses/Problem' }
+        '403': { $ref: './reservations.openapi.yaml#/components/responses/Problem' }
+        '503': { $ref: './reservations.openapi.yaml#/components/responses/Problem' }
+components:
+  securitySchemes:
+    bearerAccess: { type: http, scheme: bearer, bearerFormat: JWT }
+  schemas:
+    Notification:
+      type: object
+      required: [id, eventId, bookingId, kind, createdAt]
+      properties:
+        id: { type: string, format: uuid }
+        eventId: { type: string, format: uuid }
+        bookingId: { type: string, format: uuid }
+        kind: { type: string, enum: [BOOKING_CONFIRMED] }
+        createdAt: { type: string, format: date-time }

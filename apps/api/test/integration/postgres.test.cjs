@@ -42,7 +42,8 @@ test('upgrades the previous reservation schema once and reports readiness indepe
   const pool = new Pool({ connectionString: database.getConnectionUri() });
   try {
     for (const previous of ['20261130000100_auth_sessions', '20261130000200_catalog',
-      '20261130000300_reservations', '20261130000400_reservation_expiry', '20261130000500_payments']) {
+      '20261130000300_reservations', '20261130000400_reservation_expiry', '20261130000500_payments',
+      '20261130000600_booking_confirmation']) {
       const migration = resolve(workspaceRoot, 'packages/database/prisma/migrations', previous, 'migration.sql');
       await pool.query(readFileSync(migration, 'utf8'));
       migrate(`pnpm --filter @ticketflow/database exec prisma migrate resolve --applied ${previous}`);
@@ -67,6 +68,7 @@ test('upgrades the previous reservation schema once and reports readiness indepe
       { migration_name: '20261130000400_reservation_expiry' },
       { migration_name: '20261130000500_payments' },
       { migration_name: '20261130000600_booking_confirmation' },
+      { migration_name: '20261130000700_notifications' },
     ]);
   } finally {
     await pool.end();
