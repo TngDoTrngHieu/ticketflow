@@ -14,3 +14,4 @@ apps/web/playwright-report/
 /apps/web/.claude/skills/**/SKILL.md
 /docs/adr/0001-modular-monolith.md
 /docs/codex-setup.md
+/artifacts/load/

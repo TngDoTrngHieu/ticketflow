@@ -1,0 +1,21 @@
+{
+  "scenario": "smoke",
+  "start": "2026-11-30T09:25:35.536Z",
+  "end": "2026-11-30T09:25:36.830Z",
+  "sourceSha": "52f33660b5e269070d83161d603420cc87980704",
+  "backendImageId": "sha256:14d3bb7328c2fad842915bed91249d9f3b831687b21c0a641c28ca67125fc614",
+  "dockerHost": {
+    "cpus": 16,
+    "ramBytes": 7107117056
+  },
+  "data": {
+    "events": 1,
+    "seats": 2000,
+    "seededBuyers": 2000
+  },
+  "topology": "1 API, 1 worker, PostgreSQL 17, Redis 7.4, RabbitMQ 4.2, k6 1.5.0 in the same Docker Engine",
+  "offeredIterationsPerSecond": null,
+  "postgresApiPoolMax": 10,
+  "redisRateLimit": "enabled, distinct buyer per iteration",
+  "k6ExitCode": 0
+}

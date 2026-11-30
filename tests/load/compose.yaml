@@ -1,0 +1,15 @@
+services:
+  api:
+    image: ticketflow-bench-backend:local
+    ports: !reset []
+    environment:
+      TRUST_PROXY_HOPS: "0"
+      METRICS_ENABLED: "true"
+  worker:
+    image: ticketflow-bench-backend:local
+  migrate:
+    image: ticketflow-bench-migrate:local
+  k6:
+    image: grafana/k6:1.5.0
+    user: "0:0"
+    profiles: [benchmark]
