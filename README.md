@@ -44,6 +44,13 @@ Compose đợi PostgreSQL sẵn sàng, chạy `migrate` một lần rồi mới 
 
 Chạy `pnpm test:integration` khi Docker Engine đang hoạt động để kiểm tra Prisma trên DB sạch và các trạng thái HTTP khi DB dừng. Workflow pull request chạy frozen install, lint, typecheck, unit test, build và integration test.
 
+### Đăng nhập và phiên
+
+- Trong `.env`, đặt `APP_ORIGIN` trùng với URL web đang mở. Tạo khóa bằng `node -e "console.log(require('node:crypto').randomBytes(32).toString('base64url'))"` và lưu kết quả vào `AUTH_JWT_SECRET`. Khi thiếu khóa, các endpoint auth trả HTTP 503.
+- `POST /api/v1/auth/register` và `POST /api/v1/auth/login` nhận JSON với `email` và `password`. Đăng ký yêu cầu ít nhất 12 ký tự. `GET /api/v1/me` nhận access token qua header Bearer.
+- `POST /api/v1/auth/refresh` và `POST /api/v1/auth/logout` kiểm tra cookie và header `Origin`. Access token có hạn 15 phút, refresh family có hạn tối đa 7 ngày. Gửi lại refresh token đã dùng sẽ thu hồi cả family.
+- Xem [OpenAPI cho auth](packages/contracts/auth.openapi.yaml). Test tích hợp bao gồm refresh đồng thời, token bị gửi lại và kiểm tra Origin.
+
 ### Kiểm tra restart và lưu dữ liệu
 
 Chạy trên stack local. Các lệnh sau tạo một marker riêng trong từng dịch vụ. PostgreSQL dùng tài khoản và tên DB mặc định trong `.env.example`.
