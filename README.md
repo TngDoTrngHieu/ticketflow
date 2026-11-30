@@ -11,7 +11,7 @@ pnpm install --frozen-lockfile
 pnpm dev
 ```
 
-Mở [React](http://localhost:5173) và kiểm tra [API liveness](http://127.0.0.1:3000/health/live). Vite proxy liveness sang API, mặc định dùng cổng 3000. Có thể copy `.env.example` thành `.env` rồi đổi `API_PORT` khi cần. Khởi động lại dev sau khi đổi env.
+Mở [React](http://127.0.0.1:5173) và kiểm tra [API liveness](http://127.0.0.1:3000/health/live). Vite chuyển tiếp các request API và health đến cổng 3000 mặc định. Có thể copy `.env.example` thành `.env` rồi đổi `API_PORT` khi cần. Khởi động lại dev sau khi đổi env.
 
 ```sh
 pnpm lint
@@ -43,6 +43,20 @@ Compose đợi PostgreSQL sẵn sàng, chạy `migrate` một lần rồi mới 
 Chạy `pnpm test:integration` khi Docker Engine đang hoạt động để kiểm tra Prisma trên DB sạch và các trạng thái HTTP khi DB dừng. Workflow pull request chạy frozen install, lint, typecheck, unit test, build và integration test.
 
 Dùng `pnpm test:race` để chạy các kịch bản tranh ghế, deadline và nhiều API/worker. `pnpm test:e2e` chạy bộ luồng HTTP mua vé và hậu kiểm invariant PostgreSQL. Khi sửa contract trong `packages/contracts`, chạy `pnpm openapi:generate` rồi `pnpm openapi:check`. CI kiểm tra các kiểu React đã sinh và đối chiếu phản hồi HTTP mẫu với schema.
+
+### Đặt vé trên giao diện
+
+TicketFlow dùng [Astryx](https://astryx.atmeta.com/). Khi catalog chưa có dữ liệu, trang hiển thị sự kiện mẫu có nhãn xem trước. Để thử luồng đặt vé thật trên stack local, bật `DEMO_PAYMENTS_ENABLED=true`, cấu hình `SIM_WEBHOOK_SECRET`, rồi tạo tài khoản admin theo hướng dẫn bên dưới. Trong mục **Quản trị**, tạo địa điểm, thêm ghế và công bố một sự kiện có khung giờ bán đang mở.
+
+Đăng ký tài khoản buyer, mở sự kiện, chọn tối đa 4 ghế rồi giữ ghế. Chọn **Thanh toán** và một kết quả giả lập. Bạn có thể tải lại trang sự kiện trong lúc chờ xác nhận. Mục **Vé của tôi** hiển thị mã vé và thông báo đã nhận. Dùng phím mũi tên để chuyển ghế và phím Space để chọn.
+
+```sh
+pnpm --filter @ticketflow/web exec playwright install --only-shell chromium
+pnpm test:web
+pnpm --filter @ticketflow/web exec astryx doctor --built dist
+```
+
+Playwright khởi tạo PostgreSQL, RabbitMQ và worker riêng qua Docker. Lệnh Astryx kiểm tra thư mục `dist` sau `pnpm build`.
 
 ### Đăng nhập và phiên
 

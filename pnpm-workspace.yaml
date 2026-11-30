@@ -3,6 +3,8 @@ packages:
   - packages/*
 
 allowBuilds:
+  '@astryxdesign/cli@0.7.17': false
+  '@astryxdesign/core@0.7.17': false
   '@parcel/watcher@2.6.0': false
   '@prisma/engines@7.10.1': true
   cpu-features@0.0.10: false
