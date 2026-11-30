@@ -1,0 +1,103 @@
+openapi: 3.0.3
+info:
+  title: TicketFlow Reservations API
+  version: 0.1.0
+servers:
+  - url: /api/v1
+security:
+  - bearerAccess: []
+paths:
+  /events/{eventId}/reservations:
+    post:
+      operationId: holdEventSeats
+      parameters:
+        - { name: eventId, in: path, required: true, schema: { type: string, format: uuid } }
+        - name: Idempotency-Key
+          in: header
+          required: true
+          description: Replay the same request with the same key for 24 hours.
+          schema: { type: string, minLength: 1, maxLength: 128, pattern: '^[A-Za-z0-9._~-]+$' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [seatIds]
+              additionalProperties: false
+              properties:
+                seatIds:
+                  type: array
+                  minItems: 1
+                  maxItems: 4
+                  uniqueItems: true
+                  items: { type: string, format: uuid }
+      responses:
+        '201':
+          description: Seats held. A valid retry returns the original response.
+          headers:
+            Location:
+              schema: { type: string }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Reservation' }
+        '400': { $ref: '#/components/responses/Problem' }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '409':
+          description: Seats unavailable, sales closed, or idempotency key reused.
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+        '503': { $ref: '#/components/responses/Problem' }
+  /reservations/{reservationId}:
+    get:
+      operationId: readOwnReservation
+      parameters:
+        - { name: reservationId, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Reservation with current database time.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Reservation' }
+        '400': { $ref: '#/components/responses/Problem' }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '503': { $ref: '#/components/responses/Problem' }
+components:
+  securitySchemes:
+    bearerAccess: { type: http, scheme: bearer, bearerFormat: JWT }
+  schemas:
+    Reservation:
+      type: object
+      required: [id, eventId, status, seatIds, expiresAt, serverTime, totalMinor, currency, bookingId]
+      properties:
+        id: { type: string, format: uuid }
+        eventId: { type: string, format: uuid }
+        status: { type: string, enum: [HELD, CONFIRMED, EXPIRED, CANCELLED] }
+        seatIds:
+          type: array
+          items: { type: string, format: uuid }
+        expiresAt: { type: string, format: date-time }
+        serverTime: { type: string, format: date-time }
+        totalMinor: { type: string, pattern: '^[0-9]+$' }
+        currency: { type: string, enum: [VND] }
+        bookingId: { type: string, format: uuid, nullable: true }
+    Problem:
+      type: object
+      required: [type, title, status, code, requestId]
+      properties:
+        type: { type: string }
+        title: { type: string }
+        status: { type: integer }
+        code: { type: string }
+        requestId: { type: string, format: uuid }
+  responses:
+    Problem:
+      description: Reservation request failed.
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }

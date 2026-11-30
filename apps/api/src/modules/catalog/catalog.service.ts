@@ -111,9 +111,10 @@ export class CatalogService {
     await this.getEvent(eventId);
     const items = await this.database.query<SeatMapRow>(
       `SELECT seats.id, seats.section, seats.row_label AS "rowLabel", seats.seat_number AS "seatNumber",
-              inventory.status, NULL AS "heldUntil"
+              inventory.status, reservation.expires_at AS "heldUntil"
        FROM event_seats inventory
        JOIN venue_seats seats ON (seats.venue_id, seats.id) = (inventory.venue_id, inventory.seat_id)
+       LEFT JOIN reservations reservation ON (reservation.event_id, reservation.id) = (inventory.event_id, inventory.reservation_id)
        WHERE inventory.event_id = $1 ORDER BY seats.section, seats.row_label, seats.seat_number, seats.id`,
       [eventId],
     );
