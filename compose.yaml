@@ -34,7 +34,13 @@ services:
   worker:
     <<: *backend
     command: ["node", "apps/worker/dist/main.js"]
-    restart: "no"
+    environment:
+      <<: *database-url
+      RESERVATION_SWEEP_INTERVAL_MS: ${RESERVATION_SWEEP_INTERVAL_MS:-2000}
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    restart: unless-stopped
 
   migrate:
     build:

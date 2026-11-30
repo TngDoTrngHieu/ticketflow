@@ -1,6 +1,6 @@
 # TicketFlow
 
-TicketFlow là hệ thống giữ và mua vé đồng thời. Workspace gồm NestJS API, NestJS worker và React + Vite. Worker hiện khởi tạo application context rồi thoát vì chưa có job.
+TicketFlow là hệ thống giữ và mua vé đồng thời. Workspace gồm NestJS API, NestJS worker và React + Vite. Worker chạy định kỳ để giải phóng ghế đã hết hạn giữ.
 
 ## Chạy local
 
@@ -18,7 +18,6 @@ pnpm lint
 pnpm typecheck
 pnpm test
 pnpm build
-pnpm --filter @ticketflow/worker start
 ```
 
 `pnpm test` build API và worker. Các test kiểm tra HTTP liveness, env validation và worker bootstrap.
@@ -30,15 +29,14 @@ Cần Docker Desktop hoặc Docker Engine với Docker Compose v2 và Linux cont
 ```sh
 docker compose config --quiet
 docker compose build api web migrate
-docker compose up -d --wait api web postgres redis rabbitmq
-docker compose run --rm --no-deps worker
+docker compose up -d --wait api worker web postgres redis rabbitmq
 docker compose ps -a
 curl http://127.0.0.1:3000/health/live
 curl http://127.0.0.1:5173/health/live
 curl http://127.0.0.1:5173/health/ready
 ```
 
-Trên PowerShell, dùng `curl.exe`. Mở [React](http://127.0.0.1:5173). Liveness kiểm tra tiến trình NestJS. Readiness trả HTTP 200 khi PostgreSQL truy vấn được và HTTP 503 khi DB mất kết nối hoặc chưa cấu hình. Worker chạy một lần và thoát mã 0.
+Trên PowerShell, dùng `curl.exe`. Mở [React](http://127.0.0.1:5173). Liveness kiểm tra tiến trình NestJS. Readiness trả HTTP 200 khi PostgreSQL truy vấn được và HTTP 503 khi DB mất kết nối hoặc chưa cấu hình. Worker bắt đầu sau khi migration thành công. Đặt `RESERVATION_SWEEP_INTERVAL_MS` để đổi chu kỳ mặc định 2 giây.
 
 Compose đợi PostgreSQL sẵn sàng, chạy `migrate` một lần rồi mới khởi động API. Migration Prisma đầu tiên ghi nhận baseline, các bảng nghiệp vụ sẽ được thêm theo roadmap. Khi đổi tài khoản, mật khẩu hoặc tên PostgreSQL, cập nhật cả `DATABASE_URL` (mã hóa ký tự đặc biệt trong URL). Host `postgres` chỉ dùng bên trong Compose. Khi chạy bên ngoài Compose với DB khác, đặt `DATABASE_URL` trỏ tới host mà API truy cập được. Chỉ API và web mở cổng trên loopback.
 
@@ -66,6 +64,8 @@ Chạy lại với email admin cũ sẽ giữ nguyên mật khẩu. Email của 
 Admin thêm địa điểm và ghế, tạo sự kiện nháp rồi mở bán. Khi mở bán, PostgreSQL lưu trạng thái sự kiện và chụp danh sách ghế trong cùng một transaction. Khách truy cập công khai chỉ thấy sự kiện đã mở bán. Xem [OpenAPI cho catalog](packages/contracts/catalog.openapi.json).
 
 Buyer gửi `POST /api/v1/events/{eventId}/reservations` với 1 đến 4 ID ghế và header `Idempotency-Key`. Toàn bộ ghế được giữ hoặc toàn bộ yêu cầu thất bại. Retry cùng key và cùng danh sách ghế trả lại phản hồi gốc trong 24 giờ. Đọc `GET /api/v1/reservations/{reservationId}` để lấy trạng thái và giờ hiện tại.
+
+Chủ lượt giữ gửi `POST /api/v1/reservations/{reservationId}/cancel` để giải phóng ghế. Gửi lại khi đã hủy vẫn trả `200`. Nếu đã đến hạn, API giải phóng ghế và trả `409 HOLD_EXPIRED`. Worker dùng khóa PostgreSQL để nhiều tiến trình có thể xử lý lượt giữ hết hạn đồng thời.
 
 ### Kiểm tra restart và lưu dữ liệu
 
