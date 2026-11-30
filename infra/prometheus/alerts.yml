@@ -1,0 +1,25 @@
+groups:
+  - name: ticketflow
+    rules:
+      - alert: TicketFlowScrapeDown
+        expr: up{job=~"api|worker"} == 0
+        for: 30s
+      - alert: TicketFlowPostgresDown
+        expr: ticketflow_dependency_up{dependency="postgres"} == 0
+      - alert: TicketFlowRedisDown
+        expr: ticketflow_dependency_up{dependency="redis"} == 0
+        for: 30s
+      - alert: TicketFlowBrokerDown
+        expr: ticketflow_worker_broker_up == 0
+        for: 30s
+      - alert: TicketFlowExpiryLag
+        expr: ticketflow_oldest_pending_job_seconds{job="expiry"} > 10
+        for: 2m
+      - alert: TicketFlowOutboxLag
+        expr: ticketflow_oldest_pending_job_seconds{job="outbox"} > 60
+        for: 5m
+      - alert: TicketFlowPostgresLockRetries
+        expr: sum(increase(ticketflow_api_operations_total{operation="database",outcome="lock_timeout"}[5m])) > 10
+        for: 1m
+      - alert: TicketFlowNotificationDLQ
+        expr: ticketflow_queue_depth{queue="notifications.v1.dlq"} > 0

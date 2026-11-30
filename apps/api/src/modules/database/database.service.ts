@@ -1,14 +1,15 @@
-import { Injectable, Logger, type OnModuleDestroy } from '@nestjs/common';
+import { Injectable, Logger, Optional, type OnModuleDestroy } from '@nestjs/common';
 import { randomInt } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { Pool, type PoolClient, type QueryResultRow } from 'pg';
 import { AuthProblem as ApiProblem } from '../auth/auth-problem';
+import { ApiMetrics } from '../telemetry/api-metrics';
 
 @Injectable()
 export class DatabaseService implements OnModuleDestroy {
   private readonly pool?: Pool;
 
-  constructor() {
+  constructor(@Optional() private readonly metrics?: ApiMetrics) {
     if (process.env.DATABASE_URL) {
       this.pool = new Pool({
         connectionString: process.env.DATABASE_URL,
@@ -25,7 +26,13 @@ export class DatabaseService implements OnModuleDestroy {
   }
 
   async transaction<Result>(operation: (client: PoolClient) => Promise<Result>): Promise<Result> {
-    const client = await this.connectionPool.connect();
+    const acquired = this.metrics?.poolWait.startTimer();
+    let client: PoolClient;
+    try {
+      client = await this.connectionPool.connect();
+    } finally {
+      acquired?.();
+    }
     let discard = false;
     try {
       await client.query('BEGIN');
@@ -58,6 +65,7 @@ export class DatabaseService implements OnModuleDestroy {
       } catch (error) {
         if (typeof error !== 'object' || error === null || !('code' in error)
           || !['40001', '40P01', '55P03'].includes(String(error.code))) throw error;
+        this.metrics?.operations.inc({ operation: 'database', outcome: error.code === '55P03' ? 'lock_timeout' : 'retry' });
         if (attempt < 2) await delay(randomInt(15, 60) + attempt * 20);
       }
     }

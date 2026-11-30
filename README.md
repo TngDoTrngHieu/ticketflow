@@ -124,3 +124,25 @@ docker compose exec -T rabbitmq rabbitmqctl list_vhosts name
 ```
 
 Sau khi các container được tạo lại, kỳ vọng PostgreSQL trả `1`, Redis trả `ok` và RabbitMQ vẫn liệt kê `task002-smoke`. Chạy lại hai lệnh HTTP liveness. Dừng stack bằng `docker compose down` để giữ volumes.
+
+### Observability và xử lý sự cố
+
+Đặt `GRAFANA_ADMIN_PASSWORD` trong terminal rồi chạy:
+
+```sh
+docker compose -f compose.yaml -f compose.observability.yaml up --build -d --wait
+docker compose logs api worker
+```
+
+Mở [TicketFlow Operations](http://127.0.0.1:3030/d/ticketflow-ops) với user `admin` của Grafana. [Prometheus Alerts](http://127.0.0.1:9090/alerts) hiển thị cảnh báo đang chờ và đang kích hoạt. API và worker chỉ bật scrape trong overlay; các cổng quản trị bind loopback. Nhật ký HTTP dùng `X-Request-Id` và tên route đã chuẩn hóa, chỉ ghi phương thức, mã phản hồi và thời gian. Không bật debug logging của proxy hoặc broker cho dữ liệu khách hàng.
+
+| Tín hiệu | Kiểm tra và khôi phục |
+| --- | --- |
+| Lock timeout hoặc pool p95 tăng | Đọc `pg_stat_activity` và `pg_blocking_pids(pid)`, đối chiếu tần suất hold và lock timeout. Client retry bằng cùng idempotency key. |
+| Expiry chậm | Kiểm tra heartbeat `expiry`, logs worker và số reservation `HELD` đã đến hạn. Khôi phục kết nối DB hoặc worker và quan sát backlog giảm. |
+| PostgreSQL không sẵn sàng | So sánh trạng thái `/health/ready` với `pg_isready` và logs của PostgreSQL. Giữ nguyên volumes khi restart. |
+| Redis mất kết nối | Kiểm tra `redis-cli ping`, catalog fallback và kết quả rate limit. Khôi phục Redis, sau đó thử lại request bị từ chối. |
+| RabbitMQ ngắt hoặc outbox chậm | Kiểm tra broker và `published_at IS NULL` trong `outbox_events`. Khôi phục broker và xác nhận outbox tự thoát backlog. |
+| DLQ có bản ghi | Kiểm tra metadata attempt và failure, sửa nguyên nhân rồi gửi lại từng message hợp lệ với message ID cũ và attempt 0. |
+
+Chỉ trên môi trường local dùng cho kiểm thử, dừng PostgreSQL bằng `docker compose stop postgres`. Chờ lần scrape tiếp theo, kiểm tra `TicketFlowPostgresDown`, sau đó khởi động lại bằng `docker compose start postgres`. Kiểm tra metrics, trạng thái alert và readiness quay về bình thường.

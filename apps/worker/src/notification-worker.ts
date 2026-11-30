@@ -7,6 +7,7 @@ import {
   assertNotificationTopology, deadLetters, exchange, PublishFailure, publishConfirmed, queue, retryQueues, route,
 } from './notification-broker';
 import { claimOutbox, InvalidBookingNotice, recordNotification, type BookingNotice, type OutboxNotice } from './notification-store';
+import { WorkerMetrics } from './worker-metrics';
 
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
@@ -40,10 +41,13 @@ export class NotificationWorker implements OnModuleInit, OnApplicationShutdown {
   private pool?: Pool;
   private task?: Promise<void>;
 
+  constructor(private readonly metrics: WorkerMetrics) {}
+
   onModuleInit() {
     const url = process.env.AMQP_URL;
     const connectionString = process.env.DATABASE_URL;
     if (!url) return;
+    this.metrics.brokerUp.set(0);
     const endpoint = URL.parse(url);
     if (!endpoint || !['amqp:', 'amqps:'].includes(endpoint.protocol) || !connectionString) {
       throw new Error('Notification worker requires a valid AMQP_URL and DATABASE_URL');
@@ -99,9 +103,20 @@ export class NotificationWorker implements OnModuleInit, OnApplicationShutdown {
           consumeTask = this.consume(pool, consumer, retry, message).catch(interrupt);
         }
       }, { noAck: false });
+      this.metrics.brokerUp.set(1);
       this.logger.log('Notification worker connected');
+      let nextSample = 0;
       try {
         while (!signal.aborted) {
+          const now = Date.now();
+          this.metrics.heartbeat.labels('outbox').set(now / 1000);
+          if (now >= nextSample && process.env.METRICS_ENABLED === 'true') {
+            for (const queueName of [queue, deadLetters]) {
+              const depth = await consumer.checkQueue(queueName);
+              this.metrics.queueDepth.labels(queueName).set(depth.messageCount);
+            }
+            nextSample = now + 5000;
+          }
           const { rows: [event] } = await pool.query<OutboxNotice>(claimOutbox);
           if (!event) {
             await pause(250, signal);
@@ -113,6 +128,8 @@ export class NotificationWorker implements OnModuleInit, OnApplicationShutdown {
         await consumer.cancel(consumerTag).catch(() => {});
       }
     } finally {
+      this.metrics.brokerUp.set(0);
+      this.metrics.queueDepth.reset();
       await consumeTask;
       await connection.close().catch(() => {});
     }
@@ -130,11 +147,13 @@ export class NotificationWorker implements OnModuleInit, OnApplicationShutdown {
       await pool.query(`UPDATE outbox_events SET lease_token = NULL, lease_until = NULL,
         available_at = clock_timestamp() + $3::int * INTERVAL '1 millisecond', last_error = $4
         WHERE id = $1 AND lease_token = $2`, [event.id, event.leaseToken, backoff, code]);
-      this.logger.warn(`Outbox publication failed for ${event.id} (${code})`);
+      this.metrics.outcomes.labels('outbox', 'retry').inc();
+      this.logger.warn({ event: 'outbox_publish_failed', code });
       throw error;
     }
     await pool.query(`UPDATE outbox_events SET published_at = clock_timestamp(), lease_token = NULL,
       lease_until = NULL, last_error = NULL WHERE id = $1 AND lease_token = $2`, [event.id, event.leaseToken]);
+    this.metrics.outcomes.labels('outbox', 'published').inc();
   }
 
   private async consume(pool: Pool, consumer: Channel, publisher: ConfirmChannel, message: ConsumeMessage) {
@@ -143,7 +162,9 @@ export class NotificationWorker implements OnModuleInit, OnApplicationShutdown {
     let retryQueue: string | undefined;
     if (input) {
       try {
-        await recordNotification(pool, input.messageId, input.event);
+        const result = await recordNotification(pool, input.messageId, input.event);
+        this.metrics.outcomes.labels('notification', result.created ? 'stored' : 'duplicate').inc();
+        if (result.delay !== undefined) this.metrics.notificationDelay.observe(Math.max(0, result.delay));
       } catch (error) {
         if (error instanceof InvalidBookingNotice) reason = 'BOOKING_MISMATCH';
         else {
@@ -163,6 +184,7 @@ export class NotificationWorker implements OnModuleInit, OnApplicationShutdown {
         'x-ticketflow-failure': reason ?? 'INVALID_EVENT',
       },
     });
+    this.metrics.outcomes.labels('notification', retryQueue ? 'retry' : 'dead_letter').inc();
     consumer.ack(message);
   }
 }

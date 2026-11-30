@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import type { PoolClient } from 'pg';
 import { AuthProblem as ApiProblem } from '../auth/auth-problem';
 import { DatabaseService } from '../database/database.service';
+import { ApiMetrics } from '../telemetry/api-metrics';
 
 export type SimulatorEvent = {
   eventId: string;
@@ -24,10 +25,10 @@ type Hold = { id: string; event_id: string; status: 'HELD' | 'CONFIRMED' | 'EXPI
 export class SimulatorWebhookService {
   private readonly logger = new Logger(SimulatorWebhookService.name);
 
-  constructor(private readonly database: DatabaseService) {}
+  constructor(private readonly database: DatabaseService, private readonly metrics: ApiMetrics) {}
 
   async handle(event: SimulatorEvent, hash: string) {
-    const disposition = await this.database.retryableTransaction(async client => {
+    const { disposition, duplicate } = await this.database.retryableTransaction(async client => {
       const inserted = await client.query(`INSERT INTO payment_webhook_events AS event
         (provider, provider_event_id, payload_hash, disposition) VALUES ('simulator', $1, $2, 'REVIEW')
         ON CONFLICT (provider, provider_event_id) DO NOTHING`, [event.eventId, hash]);
@@ -36,13 +37,13 @@ export class SimulatorWebhookService {
           "SELECT payload_hash, disposition FROM payment_webhook_events WHERE provider = 'simulator' AND provider_event_id = $1",
           [event.eventId],
         );
-        return previous.payload_hash === hash ? previous.disposition : 'COLLISION';
+        return { disposition: previous.payload_hash === hash ? previous.disposition : 'COLLISION', duplicate: true };
       }
 
       const { rows: [hold] } = await client.query<Hold>(`SELECT hold.id, hold.event_id, hold.status
         FROM reservations hold JOIN payments payment ON payment.reservation_id = hold.id
         WHERE payment.provider = 'simulator' AND payment.provider_ref = $1 FOR UPDATE OF hold`, [event.providerRef]);
-      if (!hold) return 'REVIEW';
+      if (!hold) return { disposition: 'REVIEW', duplicate: false };
 
       await client.query('SELECT lock_reservation_inventory($1)', [hold.id]);
       const { rows: [payment] } = await client.query<Payment>(
@@ -51,11 +52,12 @@ export class SimulatorWebhookService {
       const outcome = await this.apply(client, hold, payment, event);
       await client.query(`UPDATE payment_webhook_events SET payment_id = $2, disposition = $3
         WHERE provider = 'simulator' AND provider_event_id = $1`, [event.eventId, payment.id, outcome]);
-      return outcome;
+      return { disposition: outcome, duplicate: false };
     });
 
+    this.metrics.operations.labels('simulator_webhook', duplicate && disposition !== 'COLLISION' ? 'duplicate' : disposition.toLowerCase()).inc();
     if (disposition === 'COLLISION') {
-      this.logger.warn(`Simulator event ID collision for ${event.eventId}`);
+      this.logger.warn({ event: 'simulator_event_id_collision' });
       throw new ApiProblem(409, 'EVENT_ID_COLLISION', 'Event ID already exists with different content');
     }
     return { disposition };
