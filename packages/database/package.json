@@ -1,0 +1,11 @@
+{
+  "name": "@ticketflow/database",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "db:migrate:deploy": "prisma migrate deploy"
+  },
+  "devDependencies": {
+    "prisma": "^7.0.0"
+  }
+}

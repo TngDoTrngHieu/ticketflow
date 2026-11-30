@@ -1,0 +1,27 @@
+{
+  "name": "@ticketflow/api",
+  "private": true,
+  "scripts": {
+    "dev": "pnpm run build && node --watch --env-file-if-exists=../../.env dist/main.js",
+    "start": "node --env-file-if-exists=../../.env dist/main.js",
+    "typecheck": "tsc --noEmit",
+    "build": "tsc",
+    "test": "pnpm run build && jest --runInBand --testPathIgnorePatterns=/integration/",
+    "test:integration": "pnpm run build && jest --runInBand --testPathPatterns=/integration/"
+  },
+  "dependencies": {
+    "@nestjs/common": "^11.1.0",
+    "@nestjs/core": "^11.1.0",
+    "reflect-metadata": "^0.2.2",
+    "rxjs": "^7.8.2",
+    "pg": "^8.16.0",
+    "@nestjs/platform-express": "^11.1.0"
+  },
+  "devDependencies": {
+    "@testcontainers/postgresql": "^11.0.0",
+    "@types/pg": "^8.15.0",
+    "@types/node": "^24.0.0",
+    "jest": "^30.2.0",
+    "typescript": "~5.9.3"
+  }
+}
