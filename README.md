@@ -1,6 +1,6 @@
 # TicketFlow
 
-TicketFlow là hệ thống giữ và mua vé đồng thời. Workspace gồm NestJS API, NestJS worker và React + Vite. Worker hiện khởi tạo application context rồi thoát vì chưa có job. Xem [kế hoạch dự án](TICKETFLOW_PROJECT_PLAN.md) để theo dõi các mốc triển khai.
+TicketFlow là hệ thống giữ và mua vé đồng thời. Workspace gồm NestJS API, NestJS worker và React + Vite. Worker hiện khởi tạo application context rồi thoát vì chưa có job.
 
 ## Chạy local
 
@@ -21,7 +21,7 @@ pnpm build
 pnpm --filter @ticketflow/worker start
 ```
 
-`pnpm test` build API và worker. Các test kiểm tra HTTP liveness, env validation và worker bootstrap. Xem [ADR modular monolith](docs/adr/0001-modular-monolith.md).
+`pnpm test` build API và worker. Các test kiểm tra HTTP liveness, env validation và worker bootstrap.
 
 ## Chạy Docker Compose
 
@@ -63,7 +63,3 @@ docker compose exec -T rabbitmq rabbitmqctl list_vhosts name
 ```
 
 Sau khi các container được tạo lại, kỳ vọng PostgreSQL trả `1`, Redis trả `ok` và RabbitMQ vẫn liệt kê `task002-smoke`. Chạy lại hai lệnh HTTP liveness. Dừng stack bằng `docker compose down` để giữ volumes.
-
-## Làm việc với Codex
-
-Xem [cách nạp kỹ năng và MCP theo project](docs/codex-setup.md).

@@ -5,3 +5,8 @@ coverage/
 .env.*
 !.env.example
 *.tsbuildinfo
+/AGENTS.md
+/TICKETFLOW_PROJECT_PLAN.md
+/.agents/skills/**/SKILL.md
+/docs/adr/0001-modular-monolith.md
+/docs/codex-setup.md
