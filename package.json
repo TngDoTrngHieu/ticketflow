@@ -16,6 +16,7 @@
     "test:integration": "pnpm --filter @ticketflow/worker run build && pnpm --filter @ticketflow/api run test:integration",
     "test:e2e": "pnpm test:integration --runTestsByPath test/integration/reservations.test.cjs",
     "test:web": "pnpm --filter @ticketflow/api build && pnpm --filter @ticketflow/worker build && pnpm --filter @ticketflow/web exec playwright test",
+    "bench:load": "node tests/load/run.mjs",
     "test:race": "pnpm test:integration --testNamePattern \"fifty buyers|overlapping multi-seat|competing sweeps|contended seat|independent API|two worker instances\"",
     "openapi:generate": "openapi-typescript",
     "openapi:check": "openapi-typescript --check"
