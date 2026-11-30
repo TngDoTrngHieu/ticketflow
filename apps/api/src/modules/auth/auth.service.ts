@@ -1,28 +1,16 @@
 import { Injectable } from '@nestjs/common';
-import { Algorithm, hash, verify } from '@node-rs/argon2';
+import { verify } from '@node-rs/argon2';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import jwt from 'jsonwebtoken';
 import { z } from 'zod';
+import { hashPassword, parseCredentials } from './auth-credentials';
 import { AuthProblem } from './auth-problem';
 import { AuthStore, type AuthUser } from './auth.store';
 
 const accessLifetime = 900;
 const issuer = 'ticketflow';
 const audience = 'ticketflow-api';
-const argonOptions = { algorithm: Algorithm.Argon2id, memoryCost: 19_456, timeCost: 2, parallelism: 1 };
-const credentialsSchema = z.strictObject({
-  email: z.string().trim().max(254).pipe(z.email()).transform(email => email.toLowerCase()),
-  password: z.string().min(1).max(128),
-});
 const idSchema = z.uuid();
-
-function parseCredentials(input: unknown, registering = false) {
-  const parsed = credentialsSchema.safeParse(input);
-  if (!parsed.success || (registering && parsed.data.password.length < 12)) {
-    throw new AuthProblem(400, 'VALIDATION_ERROR', 'Invalid email or password');
-  }
-  return parsed.data;
-}
 
 function newRefreshToken() {
   return randomBytes(32).toString('base64url');
@@ -42,7 +30,7 @@ export class AuthService {
   async register(input: unknown) {
     this.settings();
     const { email, password } = parseCredentials(input, true);
-    return this.store.register(email, await hash(password, argonOptions));
+    return this.store.register(email, await hashPassword(password));
   }
 
   async login(input: unknown, origin: string | undefined) {
@@ -50,7 +38,7 @@ export class AuthService {
     if (origin !== undefined) this.requireOrigin(origin);
     const { email, password } = parseCredentials(input);
     const foundUser = await this.store.findByEmail(email);
-    if (!foundUser) await hash(password, argonOptions);
+    if (!foundUser) await hashPassword(password);
     if (!foundUser || !(await verify(foundUser.password_hash, password))) {
       throw new AuthProblem(401, 'INVALID_CREDENTIALS', 'Invalid credentials');
     }
@@ -83,7 +71,7 @@ export class AuthService {
     return secure;
   }
 
-  async me(authorization: string | undefined) {
+  async authenticate(authorization: string | undefined) {
     const { secret } = this.settings();
     const token = /^Bearer ([\w.-]+)$/i.exec(authorization ?? '')?.[1];
     let identity: string | undefined;

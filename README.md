@@ -51,6 +51,16 @@ Chạy `pnpm test:integration` khi Docker Engine đang hoạt động để ki�
 - `POST /api/v1/auth/refresh` và `POST /api/v1/auth/logout` kiểm tra cookie và header `Origin`. Access token có hạn 15 phút, refresh family có hạn tối đa 7 ngày. Gửi lại refresh token đã dùng sẽ thu hồi cả family.
 - Xem [OpenAPI cho auth](packages/contracts/auth.openapi.yaml). Test tích hợp bao gồm refresh đồng thời, token bị gửi lại và kiểm tra Origin.
 
+### Tạo tài khoản admin
+
+Chạy migration trước. Đặt `TICKETFLOW_ADMIN_EMAIL` và `TICKETFLOW_ADMIN_PASSWORD` trong môi trường của terminal. Sau đó chạy `pnpm --filter @ticketflow/api auth:seed-admin` khi `DATABASE_URL` trỏ tới PostgreSQL máy chạy lệnh có thể kết nối. Với Docker Compose, dùng lệnh sau để chuyển hai biến vào container API:
+
+```sh
+docker compose exec -T -e TICKETFLOW_ADMIN_EMAIL -e TICKETFLOW_ADMIN_PASSWORD api node apps/api/dist/modules/auth/admin.seed.js
+```
+
+Chạy lại với email admin cũ sẽ giữ nguyên mật khẩu. Email của buyer không thể được nâng quyền qua lệnh này. Các route admin dùng guard kiểm tra role hiện tại trong database. Các truy vấn tài nguyên riêng tư lấy ID chủ sở hữu từ người dùng đã xác thực.
+
 ### Kiểm tra restart và lưu dữ liệu
 
 Chạy trên stack local. Các lệnh sau tạo một marker riêng trong từng dịch vụ. PostgreSQL dùng tài khoản và tên DB mặc định trong `.env.example`.

@@ -1,8 +1,9 @@
-import { Body, Controller, Get, Header, Headers, HttpCode, Post, Res, UseFilters } from '@nestjs/common';
+import { Body, Controller, Get, Header, Headers, HttpCode, Post, Res, UseGuards } from '@nestjs/common';
 import { parse } from 'cookie';
 import type { CookieOptions, Response } from 'express';
-import { AuthProblemFilter } from './auth-problem';
+import { AccessGuard, CurrentUser } from './access.guard';
 import { AuthService } from './auth.service';
+import type { AuthUser } from './auth.store';
 
 const cookieName = 'ticketflow_refresh';
 
@@ -16,7 +17,6 @@ function readRefreshCookie(header: string | undefined) {
 }
 
 @Controller('api/v1')
-@UseFilters(AuthProblemFilter)
 export class AuthController {
   constructor(private readonly auth: AuthService) {}
 
@@ -51,8 +51,9 @@ export class AuthController {
   }
 
   @Get('me')
+  @UseGuards(AccessGuard)
   @Header('Cache-Control', 'no-store')
-  me(@Headers('authorization') authorization: string | undefined) {
-    return this.auth.me(authorization);
+  me(@CurrentUser() user: AuthUser) {
+    return user;
   }
 }
