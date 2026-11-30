@@ -61,6 +61,10 @@ docker compose exec -T -e TICKETFLOW_ADMIN_EMAIL -e TICKETFLOW_ADMIN_PASSWORD ap
 
 Chạy lại với email admin cũ sẽ giữ nguyên mật khẩu. Email của buyer không thể được nâng quyền qua lệnh này. Các route admin dùng guard kiểm tra role hiện tại trong database. Các truy vấn tài nguyên riêng tư lấy ID chủ sở hữu từ người dùng đã xác thực.
 
+### Sự kiện và sơ đồ ghế
+
+Admin thêm địa điểm và ghế, tạo sự kiện nháp rồi mở bán. Khi mở bán, PostgreSQL lưu trạng thái sự kiện và chụp danh sách ghế trong cùng một transaction. Khách truy cập công khai chỉ thấy sự kiện đã mở bán. Xem [OpenAPI cho catalog](packages/contracts/catalog.openapi.json).
+
 ### Kiểm tra restart và lưu dữ liệu
 
 Chạy trên stack local. Các lệnh sau tạo một marker riêng trong từng dịch vụ. PostgreSQL dùng tài khoản và tên DB mặc định trong `.env.example`.
