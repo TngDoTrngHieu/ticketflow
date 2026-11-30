@@ -2,6 +2,62 @@
 
 TicketFlow là hệ thống giữ và mua vé đồng thời. Workspace gồm NestJS API, NestJS worker và React + Vite. Worker chạy định kỳ để giải phóng ghế đã hết hạn giữ.
 
+[Video demo 10 giây](media/ticketflow-demo.webm) · [Test tích hợp](apps/api/test/integration) · [Kết quả k6](tests/load/reports) · [CI](https://github.com/TngDoTrngHieu/ticketflow/actions/workflows/ci.yml)
+
+## Từ clone đến một booking
+
+Cần Git, Node.js 24.18.0, pnpm 11.25.0 và Docker với Linux containers. Chạy các lệnh sau trong repo mới clone.
+
+```sh
+git clone https://github.com/TngDoTrngHieu/ticketflow.git
+cd ticketflow
+pnpm install --frozen-lockfile
+pnpm --filter @ticketflow/web exec playwright install --only-shell chromium
+pnpm test:web --grep "buyer retries the same hold"
+```
+
+Test tự tạo dữ liệu và database tạm. Chromium đăng nhập, chọn ghế, thử lại lượt giữ với cùng idempotency key, thanh toán mô phỏng, rồi xác nhận mã vé và thông báo. Thêm `--headed` vào lệnh cuối để xem trình duyệt chạy. Để tự dùng giao diện và dữ liệu riêng, xem [Chạy Docker Compose](#chạy-docker-compose) và [Tạo tài khoản admin](#tạo-tài-khoản-admin).
+
+## Thiết kế hệ thống
+
+```mermaid
+flowchart LR
+  Buyer["Buyer / Admin"] --> Web["React"]
+  Web --> API["NestJS API"]
+  API --> PG[("PostgreSQL")]
+  API --> Redis[("Redis cache / quota")]
+  Worker["NestJS worker"] --> PG
+  Worker --> MQ["RabbitMQ"]
+  MQ --> Worker
+  Worker -->|"callback simulator"| API
+```
+
+| Quyết định | Lý do và đánh đổi |
+| --- | --- |
+| Modular monolith với một API và một worker | Catalog, auth, inventory và payment tách module. Giữ transaction nghiệp vụ trong một PostgreSQL giúp bảo toàn invariant và giảm chi phí triển khai. |
+| PostgreSQL quản lý tồn ghế | Reserve khóa các ghế theo thứ tự ổn định, xác nhận tất cả trong một transaction, trả 409 khi ghế bận. Ràng buộc `UNIQUE(event_id, seat_id)` trên tickets chặn vé trùng. Redis phục vụ cache và quota. |
+| Expiry và callback dùng trạng thái do database quyết định | Worker sweeper giải phóng ghế hết hạn. Callback giữ khóa khi quyết định bán hay ghi hoàn tiền mô phỏng. Cùng idempotency key hoặc webhook event ID có thể retry an toàn. |
+| Transactional outbox và RabbitMQ | Booking, vé và sự kiện outbox commit cùng nhau. Publisher confirms và consumer dedup hỗ trợ gửi lại. DLQ lưu các bản lỗi sau các lượt retry. |
+
+| Bảng chính | Quan hệ |
+| --- | --- |
+| `users`, `refresh_sessions` | Tài khoản và phiên có thể thu hồi. |
+| `venues`, `venue_seats`, `events`, `event_seats` | Publish snapshot tồn ghế theo sự kiện. |
+| `reservations`, `reservation_items`, `idempotency_keys` | Hold nhiều ghế, deadline và kết quả retry. |
+| `payments`, `payment_webhook_events`, `bookings`, `tickets` | Settlement, dedup callback và phát hành vé. |
+| `outbox_events`, `processed_messages`, `notifications` | Relay có retry và thông báo booking chống trùng. |
+
+```mermaid
+stateDiagram-v2
+  [*] --> HELD: Tất cả ghế còn trống
+  HELD --> CONFIRMED: Callback thành công trong hạn
+  HELD --> EXPIRED: Qua deadline
+  HELD --> CANCELLED: Buyer hủy
+  CONFIRMED --> [*]: Ghi vé và outbox
+  EXPIRED --> [*]: Ghế được giải phóng
+  CANCELLED --> [*]: Ghế được giải phóng
+```
+
 ## Chạy local
 
 Cần Node.js 24.18.0 và pnpm 11.25.0.
@@ -190,3 +246,15 @@ release="$state/releases/<commit-sha>"
 `verify-restore` khôi phục vào một database tạm riêng, đọc số migration, booking, vé và thông báo rồi dọn database đó. Chỉ dùng `rollback-compatible` sau khi đã kiểm tra binary cũ tương thích schema mới. Trường hợp khác cần forward fix hoặc quy trình restore có chấp nhận mất dữ liệu.
 
 Đã kiểm tra bằng registry và TLS cục bộ trước khi cấu hình AWS. Kết quả đó chỉ xác minh Compose, migration, smoke, backup/restore và rollback tương thích trên stack thử nghiệm. Chưa đo RPO/RTO và chưa xác minh deploy đến tài khoản AWS thật.
+
+## Bằng chứng cho CV
+
+- **Concurrency.** Bài test hot seat chạy 50 buyer với cùng một ghế. PostgreSQL xác nhận đúng một reservation giữ ghế. [k6 hot seat](tests/load/reports/local-hot) · [Race tests](apps/api/test/integration/reservations.test.cjs)
+- **Giao dịch và phục hồi.** Playwright đi qua retry sau mất phản hồi, reload đang thanh toán, nhận vé và thông báo. Bản chạy thử staging đã sao lưu, khôi phục vào database riêng và rollback theo digest. [Test trình duyệt](apps/web/test/booking.spec.mjs) · [Script triển khai](infra/staging)
+- **Quan sát vận hành.** Prometheus/Grafana theo dõi HTTP, pool wait, expiry, outbox và RabbitMQ. Kiểm thử local chủ động dừng PostgreSQL để xác nhận alert bật rồi tự tắt sau phục hồi. [Alert rules](infra/prometheus/alerts.yml) · [Dashboard](infra/grafana/dashboards/ticketflow.json)
+
+Các bullet tiếng Anh có thể dùng trong CV.
+
+- Built TicketFlow, a NestJS and React ticket booking system with atomic PostgreSQL reservations, idempotent checkout, and a reservation expiry worker.
+- Implemented a transactional outbox with RabbitMQ publisher confirms, consumer deduplication, retry queues, and a dead-letter queue.
+- Verified the single-winner seat invariant with 50 concurrent buyers and exercised booking, ticket issuance, and notifications with Playwright and k6.
