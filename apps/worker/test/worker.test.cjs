@@ -1,4 +1,6 @@
 require('reflect-metadata');
+const { spawnSync } = require('node:child_process');
+const { resolve } = require('node:path');
 const { ReservationSweeper } = require('../dist/reservation-sweeper');
 
 test('worker refuses to run without a database URL', () => {
@@ -24,4 +26,18 @@ test('worker validates the polling interval at startup', () => {
     if (interval === undefined) delete process.env.RESERVATION_SWEEP_INTERVAL_MS;
     else process.env.RESERVATION_SWEEP_INTERVAL_MS = interval;
   }
+});
+
+test('misconfigured demo delivery exits the worker even if the sweeper has started', () => {
+  const worker = spawnSync(process.execPath, [resolve(__dirname, '../dist/main.js')], {
+    env: {
+      ...process.env, DATABASE_URL: 'postgres://127.0.0.1:9/ticketflow',
+      DEMO_PAYMENTS_ENABLED: 'true', SIM_WEBHOOK_SECRET: '', RESERVATION_SWEEP_INTERVAL_MS: '50',
+    },
+    encoding: 'utf8',
+    timeout: 5000,
+  });
+  expect(worker.error).toBeUndefined();
+  expect(worker.status).toBe(1);
+  expect(worker.stderr).toContain('Demo delivery requires');
 });

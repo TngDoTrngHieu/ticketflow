@@ -67,6 +67,12 @@ Buyer gửi `POST /api/v1/events/{eventId}/reservations` với 1 đến 4 ID gh�
 
 Chủ lượt giữ gửi `POST /api/v1/reservations/{reservationId}/cancel` để giải phóng ghế. Gửi lại khi đã hủy vẫn trả `200`. Nếu đã đến hạn, API giải phóng ghế và trả `409 HOLD_EXPIRED`. Worker dùng khóa PostgreSQL để nhiều tiến trình có thể xử lý lượt giữ hết hạn đồng thời.
 
+### Checkout giả lập
+
+Gửi `POST /api/v1/reservations/{reservationId}/checkout` với header `Idempotency-Key` và body rỗng. Mỗi lượt giữ có một payment. Dùng `GET /api/v1/payments/{paymentId}` để đọc trạng thái mới nhất.
+
+Endpoint `POST /api/v1/demo/payments/{paymentId}/result` cần `DEMO_PAYMENTS_ENABLED=true`. Gửi `{"result":"SUCCEEDED","delaySeconds":0}` hoặc `FAILED`. Worker gửi cùng event ID đến `SIM_WEBHOOK_URL` mỗi lần retry và ký HMAC-SHA256 dạng hex trên `timestamp + "." + rawBody` với `SIM_WEBHOOK_SECRET`. Ở mốc này, bộ test dùng HTTP fixture nhận callback. API xác nhận và phát vé nằm ở mốc kế tiếp.
+
 ### Kiểm tra restart và lưu dữ liệu
 
 Chạy trên stack local. Các lệnh sau tạo một marker riêng trong từng dịch vụ. PostgreSQL dùng tài khoản và tên DB mặc định trong `.env.example`.
