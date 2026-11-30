@@ -7,6 +7,7 @@ const { PostgreSqlContainer } = require('@testcontainers/postgresql');
 const { Pool } = require('pg');
 const request = require('supertest');
 const { AppModule } = require('../../dist/app.module');
+const { assertResponse } = require('../integration-support/contract.cjs');
 
 const api = '/api/v1';
 const adminInput = { email: 'catalog-admin@example.test', password: 'test catalog admin password' };
@@ -115,7 +116,9 @@ test('concurrent publishing writes one immutable snapshot without exposing reser
     [reservationId, event.id, items[0].id, 180000]);
   await pool.query("UPDATE event_seats SET status = 'HELD', reservation_id = $3 WHERE event_id = $1 AND seat_id = $2",
     [event.id, items[0].id, reservationId]);
-  const { body: map } = await http.get(`${api}/events/${event.id}/seats`).expect(200);
+  const seatMap = await http.get(`${api}/events/${event.id}/seats`).expect(200);
+  await assertResponse('catalog.openapi.json', '/events/{eventId}/seats', 'get', seatMap);
+  const { body: map } = seatMap;
   expect(map.items).toEqual([
     { ...items[0], status: 'HELD', heldUntil: reservation.expires_at.toISOString() },
     { ...items[1], status: 'AVAILABLE', heldUntil: null },

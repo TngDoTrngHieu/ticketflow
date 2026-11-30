@@ -1,0 +1,43 @@
+-- This read-only post-run check must return zero rows.
+SELECT 'held_inventory_mismatch' AS invariant, hold.id::text AS entity
+FROM reservations hold
+LEFT JOIN reservation_items item ON item.reservation_id = hold.id
+LEFT JOIN event_seats seat ON (seat.event_id, seat.seat_id) = (item.event_id, item.seat_id)
+WHERE hold.status = 'HELD'
+GROUP BY hold.id
+HAVING count(item.seat_id) NOT BETWEEN 1 AND 4
+    OR count(*) FILTER (WHERE seat.status = 'HELD' AND seat.reservation_id = hold.id) <> count(item.seat_id)
+UNION ALL
+SELECT 'inventory_points_to_inactive_hold', seat.event_id || '/' || seat.seat_id
+FROM event_seats seat JOIN reservations hold ON hold.id = seat.reservation_id
+WHERE hold.status <> 'HELD'
+UNION ALL
+SELECT 'confirmed_reservation_mismatch', hold.id::text
+FROM reservations hold
+LEFT JOIN bookings booking ON booking.reservation_id = hold.id
+LEFT JOIN payments payment ON payment.reservation_id = hold.id
+WHERE (hold.status = 'CONFIRMED') <> (booking.id IS NOT NULL)
+   OR (booking.id IS NOT NULL AND payment.status IS DISTINCT FROM 'SUCCEEDED')
+   OR (booking.id IS NULL AND payment.status = 'SUCCEEDED')
+UNION ALL
+SELECT 'booking_ticket_or_outbox_mismatch', booking.id::text
+FROM bookings booking
+WHERE (SELECT count(*) FROM tickets WHERE booking_id = booking.id) <>
+      (SELECT count(*) FROM reservation_items WHERE reservation_id = booking.reservation_id)
+   OR NOT EXISTS (SELECT FROM outbox_events event
+      WHERE event.event_type = 'booking.confirmed.v1' AND event.aggregate_id = booking.id
+        AND event.payload = jsonb_build_object('bookingId', booking.id, 'eventId', booking.event_id))
+UNION ALL
+SELECT 'sold_inventory_mismatch', inventory.event_id || '/' || inventory.seat_id
+FROM event_seats inventory
+LEFT JOIN tickets ticket USING (event_id, seat_id)
+WHERE (inventory.status = 'SOLD') <> (ticket.id IS NOT NULL)
+UNION ALL
+SELECT 'refund_payment_mismatch', payment.id::text
+FROM payments payment
+LEFT JOIN payment_refunds refund ON refund.payment_id = payment.id
+WHERE (payment.status = 'REFUNDED') <> (refund.id IS NOT NULL)
+   OR (refund.id IS NOT NULL AND refund.amount_minor <> payment.amount_minor)
+UNION ALL
+SELECT 'incomplete_idempotency_record', operation || '/' || key
+FROM idempotency_keys WHERE status_code IS NULL OR response_json IS NULL;

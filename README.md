@@ -42,6 +42,8 @@ Compose đợi PostgreSQL sẵn sàng, chạy `migrate` một lần rồi mới 
 
 Chạy `pnpm test:integration` khi Docker Engine đang hoạt động để kiểm tra Prisma trên DB sạch và các trạng thái HTTP khi DB dừng. Workflow pull request chạy frozen install, lint, typecheck, unit test, build và integration test.
 
+Dùng `pnpm test:race` để chạy các kịch bản tranh ghế, deadline và nhiều API/worker. `pnpm test:e2e` chạy bộ luồng HTTP mua vé và hậu kiểm invariant PostgreSQL. Khi sửa contract trong `packages/contracts`, chạy `pnpm openapi:generate` rồi `pnpm openapi:check`. CI kiểm tra các kiểu React đã sinh và đối chiếu phản hồi HTTP mẫu với schema.
+
 ### Đăng nhập và phiên
 
 - Trong `.env`, đặt `APP_ORIGIN` trùng với URL web đang mở. Tạo khóa bằng `node -e "console.log(require('node:crypto').randomBytes(32).toString('base64url'))"` và lưu kết quả vào `AUTH_JWT_SECRET`. Khi thiếu khóa, các endpoint auth trả HTTP 503.
