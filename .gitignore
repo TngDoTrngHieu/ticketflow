@@ -1,6 +1,8 @@
 node_modules/
 dist/
 coverage/
+apps/web/test-results/
+apps/web/playwright-report/
 .env
 .env.*
 !.env.example
@@ -8,5 +10,7 @@ coverage/
 /AGENTS.md
 /TICKETFLOW_PROJECT_PLAN.md
 /.agents/skills/**/SKILL.md
+/apps/web/.agents/skills/**/SKILL.md
+/apps/web/.claude/skills/**/SKILL.md
 /docs/adr/0001-modular-monolith.md
 /docs/codex-setup.md

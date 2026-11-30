@@ -1,5 +1,10 @@
+import '@astryxdesign/core/reset.css';
+import '@astryxdesign/core/astryx.css';
+import { Theme } from '@astryxdesign/core/theme';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
+import { App } from './App';
+import { ticketflowTheme } from './ticketflow-theme';
 
 const root = document.getElementById('root');
 
@@ -9,10 +14,8 @@ if (!root) {
 
 createRoot(root).render(
   <StrictMode>
-    <main>
-      <h1>TicketFlow</h1>
-      <p>Hệ thống đặt vé sự kiện.</p>
-      <a href="/health/live">Kiểm tra API</a>
-    </main>
+    <Theme theme={ticketflowTheme} mode="light">
+      <App />
+    </Theme>
   </StrictMode>,
 );
