@@ -6,13 +6,18 @@ const { setTimeout: delay } = require('node:timers/promises');
 const { resolve } = require('node:path');
 const { createHmac, randomUUID } = require('node:crypto');
 const { createServer } = require('node:http');
+const { createServer: createTcpServer, connect: connectTcp } = require('node:net');
 const { NestFactory } = require('@nestjs/core');
 const { PostgreSqlContainer } = require('@testcontainers/postgresql');
+const { GenericContainer, Wait } = require('testcontainers');
+const { connect: connectAmqp } = require('amqplib');
 const jwt = require('jsonwebtoken');
 const { Pool } = require('pg');
 const request = require('supertest');
 const { AppModule } = require('../../dist/app.module');
 const { assertResponse } = require('../integration-support/contract.cjs');
+const brokerTools = require('../../../worker/dist/notification-broker');
+const { recordNotification } = require('../../../worker/dist/notification-store');
 
 const api = '/api/v1';
 const secret = 'test-key-for-reservation-integration-suite';
@@ -23,6 +28,7 @@ const initialEnv = {
   AUTH_JWT_SECRET: process.env.AUTH_JWT_SECRET,
   DEMO_PAYMENTS_ENABLED: process.env.DEMO_PAYMENTS_ENABLED,
   SIM_WEBHOOK_SECRET: process.env.SIM_WEBHOOK_SECRET,
+  AMQP_URL: process.env.AMQP_URL,
 };
 let pg;
 let app;
@@ -38,6 +44,7 @@ beforeAll(async () => {
   process.env.AUTH_JWT_SECRET = secret;
   process.env.DEMO_PAYMENTS_ENABLED = 'false';
   process.env.SIM_WEBHOOK_SECRET = signingKey;
+  delete process.env.AMQP_URL;
   execSync('pnpm db:migrate:deploy', {
     cwd: resolve(__dirname, '../../../..'), env: { ...process.env }, stdio: 'pipe', timeout: 30_000,
   });
@@ -129,10 +136,10 @@ function simulate(id, body, buyer = buyers[0]) {
   return http.post(`${api}/demo/payments/${id}/result`).set('Authorization', buyer.token).send(body);
 }
 
-async function paymentFixture(seatCount = 2) {
+async function paymentFixture(seatCount = 2, buyer = buyers[0]) {
   const { event, seats } = await fixture(seatCount);
-  const { body: reservation } = await hold(event.id, seats).expect(201);
-  const { body: payment } = await checkout(reservation.id).expect(200);
+  const { body: reservation } = await hold(event.id, seats, buyer).expect(201);
+  const { body: payment } = await checkout(reservation.id, buyer).expect(200);
   const { rows: [{ provider_ref: providerRef }] } = await pool.query('SELECT provider_ref FROM payments WHERE id = $1', [payment.id]);
   return { event, seats, reservation, payment, payload: {
     eventId: randomUUID(), providerRef, status: 'SUCCEEDED',
@@ -146,6 +153,167 @@ function callback(payload, { sent, timestamp = String(Math.floor(Date.now() / 10
   return http.post(`${api}/payments/webhooks/simulator`).type('application/json')
     .set('X-Sim-Timestamp', timestamp).set('X-Sim-Signature', signature).send(sent ?? raw);
 }
+
+async function waitFor(probe, label, timeout = 15_000) {
+  const deadline = Date.now() + timeout;
+  while (Date.now() < deadline) {
+    const result = await probe();
+    if (result) return result;
+    await delay(75);
+  }
+  throw new Error(`Timed out waiting for ${label}`);
+}
+
+async function notifyFixture({ deferred = false } = {}) {
+  const { event, reservation, payload } = await paymentFixture(1, buyers[3]);
+  if (deferred) {
+    await pool.query(`CREATE FUNCTION defer_test_outbox() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN NEW.available_at := clock_timestamp() + INTERVAL '1 minute'; RETURN NEW; END $$;
+      CREATE TRIGGER defer_test_outbox BEFORE INSERT ON outbox_events FOR EACH ROW EXECUTE FUNCTION defer_test_outbox()`);
+  }
+  try {
+    await callback(payload).expect(200, { disposition: 'CONFIRMED' });
+  } finally {
+    if (deferred) await pool.query('DROP TRIGGER defer_test_outbox ON outbox_events; DROP FUNCTION defer_test_outbox()');
+  }
+  const { rows: [message] } = await pool.query(`SELECT outbox.id, booking.id AS "bookingId"
+    FROM bookings booking JOIN outbox_events outbox ON outbox.aggregate_id = booking.id
+    WHERE booking.reservation_id = $1`, [reservation.id]);
+  return { ...message, eventId: event.id };
+}
+
+async function markFailure(table, event, column, id) {
+  await pool.query(`CREATE FUNCTION fail_test_messaging() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN RAISE EXCEPTION 'fixture messaging failure'; END $$;
+    CREATE TRIGGER fail_test_messaging BEFORE ${event} ON ${table} FOR EACH ROW
+      WHEN (NEW.${column} = '${id}'::uuid) EXECUTE FUNCTION fail_test_messaging()`);
+  return () => pool.query(`DROP TRIGGER fail_test_messaging ON ${table}; DROP FUNCTION fail_test_messaging()`);
+}
+
+test('RabbitMQ recovers unpublished claims, deduplicates unacked delivery, and bounds retry with a DLQ', async () => {
+  const rabbit = await new GenericContainer('rabbitmq:4.2-management-alpine')
+    .withEnvironment({
+      RABBITMQ_DEFAULT_USER: 'fixture',
+      RABBITMQ_DEFAULT_PASS: 'fixture-only',
+      RABBITMQ_SERVER_ADDITIONAL_ERL_ARGS: '-rabbit dead_letter_worker_publisher_confirm_timeout 1000',
+    })
+    .withExposedPorts(5672).withWaitStrategy(Wait.forLogMessage(/Server startup complete/)).start();
+  const port = rabbit.getMappedPort(5672);
+  const host = rabbit.getHost();
+  const address = actualPort => `amqp://fixture:fixture-only@${host}:${actualPort}`;
+  let available = false;
+  const proxy = createTcpServer(socket => {
+    if (!available) { socket.destroy(); return; }
+    const backend = connectTcp(port, host);
+    socket.on('error', () => backend.destroy());
+    backend.on('error', () => socket.destroy());
+    socket.on('close', () => backend.destroy());
+    backend.on('close', () => socket.destroy());
+    socket.pipe(backend).pipe(socket);
+  });
+  let connection;
+  let worker;
+  let exited;
+  try {
+    proxy.listen(0, '127.0.0.1');
+    await once(proxy, 'listening');
+    connection = await connectAmqp(address(port));
+    const channel = await connection.createConfirmChannel();
+    await brokerTools.assertNotificationTopology(channel);
+    const first = await notifyFixture();
+    const event = { schemaVersion: 1, bookingId: first.bookingId, eventId: first.eventId };
+    const payload = Buffer.from(JSON.stringify(event));
+    const options = { messageId: first.id, contentType: 'application/json' };
+    await expect(brokerTools.publishConfirmed(channel, brokerTools.exchange, 'fixture.unroutable', payload, options))
+      .rejects.toMatchObject({ kind: 'UNROUTABLE' });
+    await channel.unbindQueue(brokerTools.queue, brokerTools.exchange, brokerTools.route);
+    await brokerTools.publishConfirmed(channel, '', brokerTools.retryQueues[0], payload, options);
+    await delay(2500);
+    await channel.bindQueue(brokerTools.queue, brokerTools.exchange, brokerTools.route);
+    const retained = await waitFor(() => channel.get(brokerTools.queue, { noAck: false }), 'retry retained after TTL');
+    expect(retained.properties.messageId).toBe(first.id);
+    channel.ack(retained);
+    await brokerTools.publishConfirmed(channel, brokerTools.exchange, brokerTools.route, payload, options);
+    const consumer = await connection.createChannel();
+    const delivery = await consumer.get(brokerTools.queue, { noAck: false });
+    expect(delivery.properties.messageId).toBe(first.id);
+    await recordNotification(pool, first.id, event);
+    await pool.query('UPDATE outbox_events SET published_at = clock_timestamp() WHERE id = $1', [first.id]);
+    await consumer.close();
+    const redelivered = await waitFor(() => channel.get(brokerTools.queue, { noAck: false }), 'redelivery');
+    expect(redelivered.fields.redelivered).toBe(true);
+    channel.nack(redelivered, false, true);
+
+    let logs = '';
+    worker = spawn(process.execPath, [resolve(__dirname, '../../../worker/dist/main.js')], {
+      env: { ...process.env, AMQP_URL: `amqp://fixture:fixture-only@127.0.0.1:${proxy.address().port}` },
+    });
+    exited = once(worker, 'close');
+    worker.stdout.on('data', chunk => { logs += String(chunk); });
+    worker.stderr.on('data', chunk => { logs += String(chunk); });
+    await waitFor(() => logs.includes('Notification session interrupted'), 'broker outage');
+
+    const backlog = await notifyFixture();
+    const { rows: [pending] } = await pool.query('SELECT published_at FROM outbox_events WHERE id = $1', [backlog.id]);
+    expect(pending.published_at).toBeNull();
+    available = true;
+    const noticeFor = async bookingId => {
+      const { rows } = await pool.query('SELECT id FROM notifications WHERE booking_id = $1', [bookingId]);
+      return rows[0];
+    };
+    await waitFor(() => noticeFor(backlog.bookingId), 'backlog delivery');
+
+    // Fail the mark after broker confirmation, then force lease expiry to mimic a crashed relay.
+    const crash = await notifyFixture({ deferred: true });
+    let removeFailure = await markFailure('outbox_events', 'UPDATE OF published_at', 'id', crash.id);
+    try {
+      const interruptions = logs.split('Notification session interrupted').length;
+      await pool.query('UPDATE outbox_events SET available_at = clock_timestamp() WHERE id = $1', [crash.id]);
+      await waitFor(() => noticeFor(crash.bookingId), 'delivery before relay mark');
+      await waitFor(() => logs.split('Notification session interrupted').length > interruptions, 'failed relay mark');
+      const { rows: [leased] } = await pool.query('SELECT published_at, lease_token FROM outbox_events WHERE id = $1', [crash.id]);
+      expect(leased).toMatchObject({ published_at: null, lease_token: expect.any(String) });
+    } finally {
+      await removeFailure();
+    }
+    await pool.query('UPDATE outbox_events SET lease_until = clock_timestamp() WHERE id = $1', [crash.id]);
+    const retry = await waitFor(async () => {
+      const { rows: [row] } = await pool.query('SELECT attempts, published_at FROM outbox_events WHERE id = $1', [crash.id]);
+      return row.published_at && row;
+    }, 'lease retry');
+    expect(retry.attempts).toBe(2);
+
+    const paging = await http.get(`${api}/me/notifications`).set('Authorization', buyers[3].token).expect(200);
+    await assertResponse('notifications.openapi.yaml', '/me/notifications', 'get', paging);
+    for (const sent of [first, backlog, crash]) {
+      expect(paging.body.items.filter(notice => notice.bookingId === sent.bookingId)).toHaveLength(1);
+    }
+    await http.get(`${api}/me/notifications`).set('Authorization', buyers[1].token)
+      .expect(200, { items: [], nextCursor: null });
+
+    const bad = await notifyFixture({ deferred: true });
+    removeFailure = await markFailure('notifications', 'INSERT', 'booking_id', bad.bookingId);
+    try {
+      await pool.query('UPDATE outbox_events SET available_at = clock_timestamp() WHERE id = $1', [bad.id]);
+      const dead = await waitFor(() => channel.get(brokerTools.deadLetters, { noAck: false }), 'bounded retry DLQ', 30_000);
+      expect(dead.properties).toMatchObject({
+        messageId: bad.id, headers: { 'x-ticketflow-attempt': 3, 'x-ticketflow-failure': 'DATABASE_FAILURE' },
+      });
+      channel.ack(dead);
+      expect(await noticeFor(bad.bookingId)).toBeUndefined();
+      const { rows } = await pool.query('SELECT message_id FROM processed_messages WHERE message_id = $1', [bad.id]);
+      expect(rows).toEqual([]);
+    } finally {
+      await removeFailure();
+    }
+  } finally {
+    worker?.kill();
+    await exited;
+    await connection?.close();
+    if (proxy.listening) await new Promise((resolve, reject) => proxy.close(error => error ? reject(error) : resolve()));
+    await rabbit.stop();
+  }
+}, 150_000);
 
 test('signed webhook is atomic and deduplicated, and booking lists enforce ownership and pagination', async () => {
   const { event, seats, reservation, payment, payload } = await paymentFixture();

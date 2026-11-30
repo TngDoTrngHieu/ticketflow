@@ -1,9 +1,9 @@
 import { Injectable } from '@nestjs/common';
 import { AuthProblem as ApiProblem } from '../auth/auth-problem';
+import { createdPage, type CreatedCursor } from '../database/created-page';
 import { DatabaseService } from '../database/database.service';
 
-type Cursor = { id: string; createdAt: string };
-type Booking = Cursor & {
+type Booking = CreatedCursor & {
   eventId: string;
   reservationId: string;
   tickets: Array<{ id: string; seatId: string; code: string }>;
@@ -26,15 +26,11 @@ export class BookingService {
     return booking;
   }
 
-  async list(userId: string, limit: number, cursor: Cursor | null) {
+  async list(userId: string, limit: number, cursor: CreatedCursor | null) {
     const bookings = await this.database.query<Booking>(`${owned}
       AND ($2::timestamptz IS NULL OR (booking.created_at, booking.id) < ($2, $3::uuid))
       ORDER BY booking.created_at DESC, booking.id DESC LIMIT $4`,
     [userId, cursor?.createdAt ?? null, cursor?.id ?? null, limit + 1]);
-    const items = bookings.slice(0, limit);
-    const last = items.at(-1);
-    const nextCursor = bookings.length > limit && last
-      ? Buffer.from(JSON.stringify({ id: last.id, createdAt: last.createdAt })).toString('base64url') : null;
-    return { items, nextCursor };
+    return createdPage(bookings, limit);
   }
 }

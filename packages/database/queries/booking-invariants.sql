@@ -40,4 +40,9 @@ WHERE (payment.status = 'REFUNDED') <> (refund.id IS NOT NULL)
    OR (refund.id IS NOT NULL AND refund.amount_minor <> payment.amount_minor)
 UNION ALL
 SELECT 'incomplete_idempotency_record', operation || '/' || key
-FROM idempotency_keys WHERE status_code IS NULL OR response_json IS NULL;
+FROM idempotency_keys WHERE status_code IS NULL OR response_json IS NULL
+UNION ALL
+SELECT 'notification_booking_mismatch', notification.id::text
+FROM notifications notification JOIN bookings booking ON booking.id = notification.booking_id
+JOIN reservations hold ON hold.id = booking.reservation_id
+WHERE notification.event_id <> booking.event_id OR notification.user_id <> hold.user_id;

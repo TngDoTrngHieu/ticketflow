@@ -42,6 +42,7 @@ services:
       DEMO_PAYMENTS_ENABLED: ${DEMO_PAYMENTS_ENABLED:-false}
       SIM_WEBHOOK_SECRET: ${SIM_WEBHOOK_SECRET:-}
       SIM_WEBHOOK_URL: ${SIM_WEBHOOK_URL:-http://api:3000/api/v1/payments/webhooks/simulator}
+      AMQP_URL: ${AMQP_URL:-}
     depends_on:
       migrate:
         condition: service_completed_successfully

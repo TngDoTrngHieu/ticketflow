@@ -77,6 +77,12 @@ Endpoint `POST /api/v1/demo/payments/{paymentId}/result` cần `DEMO_PAYMENTS_EN
 
 Sau callback thành công trong hạn, đọc `GET /api/v1/me/bookings` hoặc `GET /api/v1/bookings/{bookingId}` để lấy vé. Nếu hold đã hết hạn hoặc bị hủy, payment thành `REFUNDED` và hệ thống ghi một bản hoàn tiền giả lập. Worker tiếp tục gửi kết quả chưa được nhận và cảnh báo khi payment chờ hơn 10 phút mà simulator chưa có kết quả.
 
+### Thông báo booking
+
+Đặt `AMQP_URL` cho worker để gửi thông báo qua RabbitMQ. Khi đổi thông tin đăng nhập RabbitMQ trong Compose, cập nhật và URL-encode chúng trong `AMQP_URL`. Buyer đọc `GET /api/v1/me/notifications` với `limit` và `cursor` tùy chọn.
+
+Booking vẫn được ghi khi broker gián đoạn. Worker gửi lại các bản ghi outbox chưa được xác nhận. Consumer dùng message ID để tránh tạo thông báo trùng, thử lại lỗi tạm qua ba quorum queue có TTL và đưa bản lỗi cuối đến `notifications.v1.dlq`. Khi đưa bản đã sửa từ DLQ về lại, giữ nguyên message ID và đặt lại attempt. [RabbitMQ publisher confirms](https://www.rabbitmq.com/docs/4.2/confirms) · [RabbitMQ quorum queues](https://www.rabbitmq.com/docs/4.2/quorum-queues)
+
 ### Kiểm tra restart và lưu dữ liệu
 
 Chạy trên stack local. Các lệnh sau tạo một marker riêng trong từng dịch vụ. PostgreSQL dùng tài khoản và tên DB mặc định trong `.env.example`.
