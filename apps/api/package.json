@@ -7,7 +7,8 @@
     "typecheck": "tsc --noEmit",
     "build": "tsc",
     "test": "pnpm run build && jest --runInBand --testPathIgnorePatterns=/integration/",
-    "test:integration": "pnpm run build && jest --runInBand --testPathPatterns=/integration/"
+    "test:integration": "pnpm run build && jest --runInBand --testPathPatterns=/integration/",
+    "auth:seed-admin": "pnpm run build && node --env-file-if-exists=../../.env dist/modules/auth/admin.seed.js"
   },
   "dependencies": {
     "@node-rs/argon2": "^2.0.0",

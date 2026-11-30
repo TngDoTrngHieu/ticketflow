@@ -45,6 +45,19 @@ export class AuthStore implements OnModuleDestroy {
     return rows[0];
   }
 
+  async provisionAdmin(email: string, passwordHash: string): Promise<boolean> {
+    const result = await this.database.query(
+      `INSERT INTO users (email_normalized, password_hash, role) VALUES ($1, $2, 'ADMIN')
+       ON CONFLICT (email_normalized) DO NOTHING`,
+      [email, passwordHash],
+    );
+    if (result.rowCount === 1) return true;
+
+    const existing = await this.findByEmail(email);
+    if (existing?.role === 'ADMIN') return false;
+    throw new AuthProblem(409, 'EMAIL_IN_USE', 'Email is already assigned to a non-admin account.');
+  }
+
   async findUser(id: string): Promise<AuthUser | undefined> {
     const { rows } = await this.database.query<AuthUser>(
       `SELECT ${userColumns} FROM users WHERE id = $1`,
