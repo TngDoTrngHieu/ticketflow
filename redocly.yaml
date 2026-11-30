@@ -1,0 +1,17 @@
+apis:
+  auth:
+    root: ./packages/contracts/auth.openapi.yaml
+    x-openapi-ts:
+      output: ./apps/web/src/generated/auth.ts
+  catalog:
+    root: ./packages/contracts/catalog.openapi.json
+    x-openapi-ts:
+      output: ./apps/web/src/generated/catalog.ts
+  payments:
+    root: ./packages/contracts/payments.openapi.yaml
+    x-openapi-ts:
+      output: ./apps/web/src/generated/payments.ts
+  reservations:
+    root: ./packages/contracts/reservations.openapi.yaml
+    x-openapi-ts:
+      output: ./apps/web/src/generated/reservations.ts

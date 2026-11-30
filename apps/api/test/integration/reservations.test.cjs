@@ -1,5 +1,6 @@
 require('reflect-metadata');
 const { execSync, spawn } = require('node:child_process');
+const { readFileSync } = require('node:fs');
 const { once } = require('node:events');
 const { setTimeout: delay } = require('node:timers/promises');
 const { resolve } = require('node:path');
@@ -11,6 +12,7 @@ const jwt = require('jsonwebtoken');
 const { Pool } = require('pg');
 const request = require('supertest');
 const { AppModule } = require('../../dist/app.module');
+const { assertResponse } = require('../integration-support/contract.cjs');
 
 const api = '/api/v1';
 const secret = 'test-key-for-reservation-integration-suite';
@@ -63,14 +65,22 @@ beforeAll(async () => {
 
 afterAll(async () => {
   try {
-    await app?.close();
-    await pool?.end();
-  } finally {
-    for (const [key, value] of Object.entries(initialEnv)) {
-      if (value === undefined) delete process.env[key];
-      else process.env[key] = value;
+    if (pool) {
+      const check = readFileSync(resolve(__dirname, '../../../../packages/database/queries/booking-invariants.sql'), 'utf8');
+      const { rows } = await pool.query(check);
+      expect(rows).toEqual([]);
     }
-    await pg?.stop();
+  } finally {
+    try {
+      await app?.close();
+      await pool?.end();
+    } finally {
+      for (const [key, value] of Object.entries(initialEnv)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+      await pg?.stop();
+    }
   }
 }, 30_000);
 
@@ -139,10 +149,12 @@ function callback(payload, { sent, timestamp = String(Math.floor(Date.now() / 10
 
 test('signed webhook is atomic and deduplicated, and booking lists enforce ownership and pagination', async () => {
   const { event, seats, reservation, payment, payload } = await paymentFixture();
-  await callback(payload, { sent: JSON.stringify({ ...payload, amountMinor: '1' }) }).expect(401);
+  const tampered = await callback(payload, { sent: JSON.stringify({ ...payload, amountMinor: '1' }) }).expect(401);
+  await assertResponse('payments.openapi.yaml', '/payments/webhooks/simulator', 'post', tampered);
   await callback(payload, { timestamp: String(Math.floor(Date.now() / 1000) - 301) }).expect(401);
   await callback({ ...payload, amountMinor: '0' }).expect(400);
-  await Promise.all(Array.from({ length: 3 }, () => callback(payload).expect(200, { disposition: 'CONFIRMED' })));
+  const [accepted] = await Promise.all(Array.from({ length: 3 }, () => callback(payload).expect(200, { disposition: 'CONFIRMED' })));
+  await assertResponse('payments.openapi.yaml', '/payments/webhooks/simulator', 'post', accepted);
   const collision = await callback({ ...payload, occurredAt: '2030-01-01T00:00:00.000Z' }).expect(409);
   expect(collision.body.code).toBe('EVENT_ID_COLLISION');
   await callback({ ...payload, eventId: randomUUID() }).expect(200, { disposition: 'NOOP' });
@@ -150,8 +162,10 @@ test('signed webhook is atomic and deduplicated, and booking lists enforce owner
     .set('Authorization', buyers[0].token).expect(200);
   expect(confirmed.status).toBe('CONFIRMED');
   expect(confirmed.bookingId).toEqual(expect.any(String));
-  const { body: booking } = await http.get(`${api}/bookings/${confirmed.bookingId}`)
+  const bookingResponse = await http.get(`${api}/bookings/${confirmed.bookingId}`)
     .set('Authorization', buyers[0].token).expect(200);
+  await assertResponse('payments.openapi.yaml', '/bookings/{bookingId}', 'get', bookingResponse);
+  const { body: booking } = bookingResponse;
   expect(booking.tickets.map(ticket => ticket.seatId)).toEqual([...seats].sort());
   expect(new Set(booking.tickets.map(ticket => ticket.code)).size).toBe(seats.length);
   await http.get(`${api}/bookings/${confirmed.bookingId}`).set('Authorization', buyers[1].token).expect(404);
@@ -435,23 +449,26 @@ test('sweep includes an exact deadline and competing sweeps recover the claim fr
   await hold(event.id, seats, buyers[2]).expect(201);
 });
 
-test('sweeper catches backlog after restart and retries inventory lock contention', async () => {
+test('two worker instances catch backlog after restart and retry inventory lock contention', async () => {
   const { event, seats } = await fixture(1);
   const { body } = await hold(event.id, seats).expect(201);
   const blocker = await pool.connect();
-  let worker;
-  let exited;
+  const workers = [];
+  const exits = [];
   let output = '';
   try {
     await pool.query('UPDATE reservations SET expires_at = clock_timestamp() WHERE id = $1', [body.id]);
     await blocker.query('BEGIN');
     await blocker.query('SELECT seat_id FROM event_seats WHERE event_id = $1 FOR UPDATE', [event.id]);
-    worker = spawn(process.execPath, [resolve(__dirname, '../../../worker/dist/main.js')], {
-      env: { ...process.env, RESERVATION_SWEEP_INTERVAL_MS: '50' },
-    });
-    exited = once(worker, 'close');
-    worker.stdout.on('data', data => { output += String(data); });
-    worker.stderr.on('data', data => { output += String(data); });
+    for (let i = 0; i < 2; i += 1) {
+      const worker = spawn(process.execPath, [resolve(__dirname, '../../../worker/dist/main.js')], {
+        env: { ...process.env, RESERVATION_SWEEP_INTERVAL_MS: '50' },
+      });
+      workers.push(worker);
+      exits.push(once(worker, 'close'));
+      worker.stdout.on('data', data => { output += String(data); });
+      worker.stderr.on('data', data => { output += String(data); });
+    }
     for (let i = 0; !output.includes('Reservation sweep failed') && i < 250; i += 1) await delay(20);
     expect(output).toContain('Reservation sweep failed');
     await blocker.query('ROLLBACK');
@@ -467,8 +484,8 @@ test('sweeper catches backlog after restart and retries inventory lock contentio
   } finally {
     await blocker.query('ROLLBACK');
     blocker.release();
-    worker?.kill();
-    await exited;
+    for (const worker of workers) worker.kill();
+    await Promise.all(exits);
   }
 }, 20_000);
 
@@ -478,6 +495,9 @@ test('only one of fifty buyers holds the same seat and it has a matching item', 
   expect(results.filter(result => result.status === 201)).toHaveLength(1);
   expect(results.filter(result => result.status === 409 && result.body.code === 'SEAT_UNAVAILABLE')).toHaveLength(49);
   const winner = results.find(result => result.status === 201);
+  await assertResponse('reservations.openapi.yaml', '/events/{eventId}/reservations', 'post', winner);
+  const loser = results.find(result => result.status === 409);
+  await assertResponse('reservations.openapi.yaml', '/events/{eventId}/reservations', 'post', loser);
   expect(winner.headers.location).toBe(`${api}/reservations/${winner.body.id}`);
   const { rows } = await pool.query(`SELECT inventory.status, inventory.reservation_id, item.seat_id
     FROM event_seats inventory
@@ -486,6 +506,28 @@ test('only one of fifty buyers holds the same seat and it has a matching item', 
   expect(rows).toEqual([{ status: 'HELD', reservation_id: winner.body.id, seat_id: seats[0] }]);
   expect(Date.parse(winner.body.expiresAt) - Date.parse(winner.body.serverTime)).toBe(300_000);
 }, 25_000);
+
+test('two independent API instances serialize shared inventory and a retry crosses instances', async () => {
+  const other = await NestFactory.create(AppModule, { logger: false, abortOnError: false, rawBody: true });
+  try {
+    await other.listen(0, '127.0.0.1');
+    const peer = request(other.getHttpServer());
+    const { event, seats } = await fixture(1);
+    const route = `${api}/events/${event.id}/reservations`;
+    const sameKey = randomUUID();
+    const submit = (client, buyer, key) => client.post(route).set('Authorization', buyer.token)
+      .set('Idempotency-Key', key).send({ seatIds: seats });
+    const results = await Promise.all(buyers.slice(0, 10).map((buyer, index) =>
+      submit(index % 2 ? peer : http, buyer, sameKey)));
+    const winningIndex = results.findIndex(response => response.status === 201);
+    expect(results.filter(response => response.status === 201)).toHaveLength(1);
+    expect(results.filter(response => response.status === 409)).toHaveLength(9);
+    await submit(winningIndex % 2 ? http : peer, buyers[winningIndex], sameKey)
+      .expect(201, results[winningIndex].body);
+  } finally {
+    await other.close();
+  }
+}, 20_000);
 
 test('overlapping multi-seat requests are atomic and do not affect another event', async () => {
   const { event, seats, venueId } = await fixture(3);

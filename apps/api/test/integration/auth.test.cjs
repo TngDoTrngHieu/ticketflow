@@ -12,6 +12,7 @@ const { AppModule } = require('../../dist/app.module');
 const { CurrentUser, RequireRoles } = require('../../dist/modules/auth/access.guard');
 const { AuthModule } = require('../../dist/modules/auth/auth.module');
 const { ownerScope } = require('../../dist/modules/auth/ownership');
+const { assertResponse } = require('../integration-support/contract.cjs');
 
 class AccessFixtureController {
   publicRoute() {
@@ -115,6 +116,7 @@ test('register normalizes email, rejects extra fields and stores only an Argon2i
   await http.post(authEndpoint('register')).send({ ...input, role: 'ADMIN' }).expect(400)
     .expect(response => expectProblem(response, 'VALIDATION_ERROR'));
   const result = await http.post(authEndpoint('register')).send({ ...input, email: ` ${input.email} ` }).expect(201);
+  await assertResponse('auth.openapi.yaml', '/auth/register', 'post', result);
   expect(result.body).toEqual({ id: expect.any(String), email: 'buyer@example.test', role: 'BUYER' });
   const { rows } = await pool.query('SELECT password_hash FROM users WHERE id = $1', [result.body.id]);
   expect(rows[0].password_hash).toMatch(/^\$argon2id\$/);
