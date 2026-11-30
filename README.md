@@ -65,6 +65,8 @@ Chạy lại với email admin cũ sẽ giữ nguyên mật khẩu. Email của 
 
 Admin thêm địa điểm và ghế, tạo sự kiện nháp rồi mở bán. Khi mở bán, PostgreSQL lưu trạng thái sự kiện và chụp danh sách ghế trong cùng một transaction. Khách truy cập công khai chỉ thấy sự kiện đã mở bán. Xem [OpenAPI cho catalog](packages/contracts/catalog.openapi.json).
 
+Buyer gửi `POST /api/v1/events/{eventId}/reservations` với 1 đến 4 ID ghế và header `Idempotency-Key`. Toàn bộ ghế được giữ hoặc toàn bộ yêu cầu thất bại. Retry cùng key và cùng danh sách ghế trả lại phản hồi gốc trong 24 giờ. Đọc `GET /api/v1/reservations/{reservationId}` để lấy trạng thái và giờ hiện tại.
+
 ### Kiểm tra restart và lưu dữ liệu
 
 Chạy trên stack local. Các lệnh sau tạo một marker riêng trong từng dịch vụ. PostgreSQL dùng tài khoản và tên DB mặc định trong `.env.example`.

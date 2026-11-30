@@ -107,12 +107,17 @@ test('concurrent publishing writes one immutable snapshot without exposing reser
   await addSeats(venue.id, ['4']).expect(201);
   const { rows } = await pool.query('SELECT seat_id FROM event_seats WHERE event_id = $1', [event.id]);
   expect(rows.map(row => row.seat_id).sort()).toEqual(items.map(seat => seat.id).sort());
-  const reservationId = randomUUID();
+  const { rows: [reservation] } = await pool.query(`INSERT INTO reservations (event_id, user_id, expires_at, total_minor, currency)
+    SELECT $1, id, TIMESTAMPTZ '2030-01-01 10:05:00Z', 180000, 'VND' FROM users WHERE email_normalized = $2
+    RETURNING id, expires_at`, [event.id, adminInput.email]);
+  const reservationId = reservation.id;
+  await pool.query('INSERT INTO reservation_items (reservation_id, event_id, seat_id, price_minor) VALUES ($1, $2, $3, $4)',
+    [reservationId, event.id, items[0].id, 180000]);
   await pool.query("UPDATE event_seats SET status = 'HELD', reservation_id = $3 WHERE event_id = $1 AND seat_id = $2",
     [event.id, items[0].id, reservationId]);
   const { body: map } = await http.get(`${api}/events/${event.id}/seats`).expect(200);
   expect(map.items).toEqual([
-    { ...items[0], status: 'HELD', heldUntil: null },
+    { ...items[0], status: 'HELD', heldUntil: reservation.expires_at.toISOString() },
     { ...items[1], status: 'AVAILABLE', heldUntil: null },
   ]);
   expect(JSON.stringify(map)).not.toContain(reservationId);
