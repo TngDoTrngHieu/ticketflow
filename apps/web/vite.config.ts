@@ -9,7 +9,10 @@ export default defineConfig(({ mode }) => {
   return {
     plugins: [react()],
     server: {
-      proxy: { '/health': `http://127.0.0.1:${env.API_PORT ?? '3000'}` },
+      proxy: {
+        '/health': `http://127.0.0.1:${env.API_PORT ?? '3000'}`,
+        '/api/v1': `http://127.0.0.1:${env.API_PORT ?? '3000'}`,
+      },
     },
   };
 });

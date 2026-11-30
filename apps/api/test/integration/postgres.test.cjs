@@ -28,23 +28,27 @@ afterAll(async () => {
   }
 });
 
-test('deploys the baseline once and reports readiness independently of liveness', async () => {
-  const migrate = () =>
-    execSync('pnpm db:migrate:deploy', {
+test('upgrades from the no-op baseline once and reports readiness independently of liveness', async () => {
+  const migrate = (command = 'pnpm db:migrate:deploy') =>
+    execSync(command, {
       cwd: workspaceRoot,
       env: { ...process.env, DATABASE_URL: database.getConnectionUri() },
       stdio: 'pipe',
       timeout: 20_000,
     });
 
+  migrate('pnpm --filter @ticketflow/database exec prisma migrate resolve --applied 20261130000000_baseline');
   migrate();
   migrate();
   const pool = new Pool({ connectionString: database.getConnectionUri() });
   try {
     const { rows } = await pool.query(
-      'SELECT migration_name FROM "_prisma_migrations" WHERE finished_at IS NOT NULL AND rolled_back_at IS NULL',
+      'SELECT migration_name FROM "_prisma_migrations" WHERE finished_at IS NOT NULL AND rolled_back_at IS NULL ORDER BY migration_name',
     );
-    expect(rows).toEqual([{ migration_name: '20261130000000_baseline' }]);
+    expect(rows).toEqual([
+      { migration_name: '20261130000000_baseline' },
+      { migration_name: '20261130000100_auth_sessions' },
+    ]);
   } finally {
     await pool.end();
   }
