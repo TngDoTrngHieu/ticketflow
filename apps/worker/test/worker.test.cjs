@@ -7,7 +7,7 @@ test('worker refuses to run without a database URL', () => {
   const saved = process.env.DATABASE_URL;
   delete process.env.DATABASE_URL;
   try {
-    expect(() => new ReservationSweeper().onModuleInit()).toThrow('DATABASE_URL is required');
+    expect(() => new ReservationSweeper({}).onModuleInit()).toThrow('DATABASE_URL is required');
   } finally {
     if (saved !== undefined) process.env.DATABASE_URL = saved;
   }
@@ -19,7 +19,7 @@ test('worker validates the polling interval at startup', () => {
   process.env.DATABASE_URL = 'postgres://example.invalid/ticketflow';
   process.env.RESERVATION_SWEEP_INTERVAL_MS = '0';
   try {
-    expect(() => new ReservationSweeper().onModuleInit()).toThrow('RESERVATION_SWEEP_INTERVAL_MS');
+    expect(() => new ReservationSweeper({}).onModuleInit()).toThrow('RESERVATION_SWEEP_INTERVAL_MS');
   } finally {
     if (database === undefined) delete process.env.DATABASE_URL;
     else process.env.DATABASE_URL = database;

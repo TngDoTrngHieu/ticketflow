@@ -4,6 +4,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import type { PoolClient } from 'pg';
 import { AuthProblem as ApiProblem } from '../auth/auth-problem';
 import { DatabaseService } from '../database/database.service';
+import { ApiMetrics } from '../telemetry/api-metrics';
 import { claimRequest, hashRequest, storeResponse } from './idempotency';
 
 export type Reservation = {
@@ -21,7 +22,7 @@ const ownedReservation = `SELECT id, event_id AS "eventId", status, expires_at A
 
 const retryable = new Set(['40001', '40P01', '55P03']);
 
-function isRetryable(error: unknown) {
+function isRetryable(error: unknown): error is { code: string } {
   return typeof error === 'object' && error !== null && 'code' in error
     && typeof error.code === 'string' && retryable.has(error.code);
 }
@@ -36,7 +37,7 @@ function serialize(row: ReservationRow): Reservation {
 
 @Injectable()
 export class ReservationService {
-  constructor(private readonly database: DatabaseService) {}
+  constructor(private readonly database: DatabaseService, private readonly metrics: ApiMetrics) {}
 
   async hold(userId: string, eventId: string, selectedSeats: string[], key: string): Promise<Reservation> {
     const seatIds = [...selectedSeats].sort();
@@ -65,6 +66,7 @@ export class ReservationService {
               FROM events CROSS JOIN tick WHERE id = $1`, [eventId]);
           if (!sale.sale_open) throw new ApiProblem(409, 'SALE_CLOSED', 'Ticket sales are closed');
           if (seats.some(seat => seat.status !== 'AVAILABLE')) {
+            this.metrics.operations.labels('hold', 'seat_unavailable').inc();
             throw new ApiProblem(409, 'SEAT_UNAVAILABLE', 'At least one selected seat is unavailable');
           }
 
@@ -96,6 +98,7 @@ export class ReservationService {
         });
       } catch (error) {
         if (!isRetryable(error)) throw error;
+        this.metrics.operations.labels('database', error.code === '55P03' ? 'lock_timeout' : 'retry').inc();
         if (attempt < 2) await sleep(randomInt(15, 60) + attempt * 20);
       }
     }
@@ -122,6 +125,7 @@ export class ReservationService {
         return serialize(row);
       } catch (error) {
         if (!isRetryable(error)) throw error;
+        this.metrics.operations.labels('database', error.code === '55P03' ? 'lock_timeout' : 'retry').inc();
         if (attempt < 2) await sleep(randomInt(15, 60) + attempt * 20);
       }
     }

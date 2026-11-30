@@ -1,5 +1,6 @@
-import { Injectable, Logger, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
+import { Injectable, Logger, Optional, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
 import { createClient } from '@redis/client';
+import { ApiMetrics } from '../telemetry/api-metrics';
 
 function connectableClient(url: string) {
   return createClient({
@@ -16,6 +17,8 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(RedisService.name);
   private client?: Client;
 
+  constructor(@Optional() private readonly metrics?: ApiMetrics) {}
+
   get enabled() {
     return Boolean(this.address);
   }
@@ -28,11 +31,17 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
     }
     const client = connectableClient(this.address);
     let reported = false;
+    const redis = this.metrics?.dependencies.labels('redis');
+    redis?.set(0);
     client.on('error', () => {
+      redis?.set(0);
       if (!reported) this.logger.warn('Redis is unavailable');
       reported = true;
     });
-    client.on('ready', () => { reported = false; });
+    client.on('ready', () => {
+      redis?.set(1);
+      reported = false;
+    });
     this.client = client;
     void client.connect().catch(() => {});
   }

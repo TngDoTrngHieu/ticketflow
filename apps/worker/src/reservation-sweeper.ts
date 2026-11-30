@@ -1,6 +1,7 @@
 import { Injectable, Logger, OnApplicationShutdown, OnModuleInit } from '@nestjs/common';
 import { setTimeout as delay } from 'node:timers/promises';
 import { Pool } from 'pg';
+import { WorkerMetrics } from './worker-metrics';
 
 @Injectable()
 export class ReservationSweeper implements OnModuleInit, OnApplicationShutdown {
@@ -8,6 +9,8 @@ export class ReservationSweeper implements OnModuleInit, OnApplicationShutdown {
   private readonly stop = new AbortController();
   private pool?: Pool;
   private task?: Promise<void>;
+
+  constructor(private readonly metrics: WorkerMetrics) {}
 
   onModuleInit() {
     const connectionString = process.env.DATABASE_URL;
@@ -31,14 +34,17 @@ export class ReservationSweeper implements OnModuleInit, OnApplicationShutdown {
   private async run(pool: Pool, interval: number) {
     const { signal } = this.stop;
     while (!signal.aborted) {
+      this.metrics.heartbeat.labels('expiry').set(Date.now() / 1000);
       try {
         for (let count = 0; count < 50 && !signal.aborted; count += 1) {
           const { rows: [row] } = await pool.query<{ id: string | null }>(
             'SELECT expire_next_reservation() AS id',
           );
           if (!row.id) break;
+          this.metrics.outcomes.labels('expiry', 'released').inc();
         }
       } catch {
+        this.metrics.outcomes.labels('expiry', 'error').inc();
         if (!signal.aborted) this.logger.warn('Reservation sweep failed, will retry on next poll');
       }
       await delay(interval, undefined, { signal }).catch(error => {

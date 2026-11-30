@@ -12,7 +12,7 @@ export class AuthProblem extends HttpException {
 export class AuthProblemFilter implements ExceptionFilter<AuthProblem> {
   catch(problem: AuthProblem, host: ArgumentsHost): void {
     const response = host.switchToHttp().getResponse<Response>();
-    const requestId = randomUUID();
+    const requestId = String(response.getHeader('X-Request-Id') ?? randomUUID());
     response.setHeader('X-Request-Id', requestId);
     if (problem.retryAfter !== undefined) response.setHeader('Retry-After', problem.retryAfter);
     response.status(problem.getStatus()).type('application/problem+json').json({

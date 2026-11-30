@@ -5,6 +5,7 @@ import { HealthModule } from './modules/health/health.module';
 import { NotificationModule } from './modules/notifications/notification.module';
 import { PaymentModule } from './modules/payments/payment.module';
 import { ReservationModule } from './modules/reservations/reservation.module';
+import { TelemetryModule } from './modules/telemetry/telemetry.module';
 
-@Module({ imports: [HealthModule, AuthModule, CatalogModule, ReservationModule, PaymentModule, NotificationModule] })
+@Module({ imports: [TelemetryModule, HealthModule, AuthModule, CatalogModule, ReservationModule, PaymentModule, NotificationModule] })
 export class AppModule {}
