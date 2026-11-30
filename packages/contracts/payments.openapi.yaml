@@ -80,6 +80,69 @@ paths:
             application/problem+json:
               schema: { $ref: './reservations.openapi.yaml#/components/schemas/Problem' }
         '503': { $ref: '#/components/responses/Problem' }
+  /payments/webhooks/simulator:
+    post:
+      operationId: receiveSimulatorCallback
+      security: []
+      parameters:
+        - { name: X-Sim-Timestamp, in: header, required: true, schema: { type: string, pattern: '^[0-9]{10}$' } }
+        - { name: X-Sim-Signature, in: header, required: true, schema: { type: string, pattern: '^[0-9a-f]{64}$' } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SimulatorCallback' }
+      responses:
+        '200':
+          description: Callback committed. An exact replay returns the prior disposition.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [disposition]
+                properties:
+                  disposition: { type: string, enum: [CONFIRMED, REFUNDED, FAILED_RECORDED, NOOP, REVIEW] }
+        '400': { $ref: '#/components/responses/Problem' }
+        '401': { $ref: '#/components/responses/Problem' }
+        '409': { $ref: '#/components/responses/Problem' }
+        '503': { $ref: '#/components/responses/Problem' }
+  /bookings/{bookingId}:
+    get:
+      operationId: readOwnBooking
+      parameters:
+        - { name: bookingId, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Booking belonging to the caller.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Booking' }
+        '400': { $ref: '#/components/responses/Problem' }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '503': { $ref: '#/components/responses/Problem' }
+  /me/bookings:
+    get:
+      operationId: listOwnBookings
+      parameters:
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 20 } }
+        - { name: cursor, in: query, schema: { type: string, maxLength: 180 } }
+      responses:
+        '200':
+          description: Page of newest bookings.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, nextCursor]
+                properties:
+                  items: { type: array, items: { $ref: '#/components/schemas/Booking' } }
+                  nextCursor: { type: string, nullable: true }
+        '400': { $ref: '#/components/responses/Problem' }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '503': { $ref: '#/components/responses/Problem' }
 components:
   securitySchemes:
     bearerAccess: { type: http, scheme: bearer, bearerFormat: JWT }
@@ -101,9 +164,26 @@ components:
         eventId: { type: string, format: uuid }
         providerRef: { type: string, format: uuid }
         status: { type: string, enum: [SUCCEEDED, FAILED] }
-        amountMinor: { type: string, pattern: '^[0-9]+$' }
-        currency: { type: string, enum: [VND] }
+        amountMinor: { type: string, pattern: '^[1-9][0-9]{0,18}$' }
+        currency: { type: string, pattern: '^[A-Z]{3}$' }
         occurredAt: { type: string, format: date-time }
+    Booking:
+      type: object
+      required: [id, eventId, reservationId, createdAt, tickets]
+      properties:
+        id: { type: string, format: uuid }
+        eventId: { type: string, format: uuid }
+        reservationId: { type: string, format: uuid }
+        createdAt: { type: string, format: date-time }
+        tickets:
+          type: array
+          items:
+            type: object
+            required: [id, seatId, code]
+            properties:
+              id: { type: string, format: uuid }
+              seatId: { type: string, format: uuid }
+              code: { type: string, format: uuid }
   responses:
     Payment:
       description: Payment for the caller's reservation.

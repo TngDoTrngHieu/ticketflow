@@ -1,7 +1,4 @@
 import { Injectable } from '@nestjs/common';
-import { randomInt } from 'node:crypto';
-import { setTimeout as delay } from 'node:timers/promises';
-import type { PoolClient } from 'pg';
 import { AuthProblem as ApiProblem } from '../auth/auth-problem';
 import { DatabaseService } from '../database/database.service';
 import { claimRequest, hashRequest, storeResponse } from '../reservations/idempotency';
@@ -43,7 +40,7 @@ export class PaymentService {
   async checkout(userId: string, reservationId: string, key: string): Promise<Payment> {
     const scope = { userId, operation: 'checkout', key };
     const hash = hashRequest({ reservationId });
-    return this.transaction(async client => {
+    return this.database.retryableTransaction(async client => {
       const previous = await claimRequest<Payment>(client, scope, hash);
       if (previous) return previous.response;
 
@@ -87,7 +84,7 @@ export class PaymentService {
   }
 
   simulate(userId: string, paymentId: string, input: Result) {
-    return this.transaction(async client => {
+    return this.database.retryableTransaction(async client => {
       const { rows: [payment] } = await client.query<PaymentRow>(ownedPayment, [paymentId, userId]);
       if (!payment) throw missing();
       const { rows: [created] } = await client.query<{ eventId: string }>(
@@ -111,19 +108,4 @@ export class PaymentService {
     });
   }
 
-  private async transaction<T>(operation: (client: PoolClient) => Promise<T>): Promise<T> {
-    for (let attempt = 0; attempt < 3; attempt += 1) {
-      try {
-        return await this.database.transaction(async client => {
-          await client.query("SET LOCAL lock_timeout = '800ms'");
-          return operation(client);
-        });
-      } catch (error) {
-        if (typeof error !== 'object' || error === null || !('code' in error)
-          || !['40001', '40P01', '55P03'].includes(String(error.code))) throw error;
-        if (attempt < 2) await delay(randomInt(15, 60) + attempt * 20);
-      }
-    }
-    throw new ApiProblem(503, 'RETRYABLE_BUSY', 'Payment is busy, retry the same request');
-  }
 }

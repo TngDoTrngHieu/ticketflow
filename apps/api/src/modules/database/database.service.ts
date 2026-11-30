@@ -1,4 +1,6 @@
 import { Injectable, Logger, type OnModuleDestroy } from '@nestjs/common';
+import { randomInt } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
 import { Pool, type PoolClient, type QueryResultRow } from 'pg';
 import { AuthProblem as ApiProblem } from '../auth/auth-problem';
 
@@ -44,6 +46,22 @@ export class DatabaseService implements OnModuleDestroy {
 
   async onModuleDestroy(): Promise<void> {
     await this.pool?.end();
+  }
+
+  async retryableTransaction<Result>(operation: (client: PoolClient) => Promise<Result>): Promise<Result> {
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      try {
+        return await this.transaction(async client => {
+          await client.query("SET LOCAL lock_timeout = '800ms'");
+          return operation(client);
+        });
+      } catch (error) {
+        if (typeof error !== 'object' || error === null || !('code' in error)
+          || !['40001', '40P01', '55P03'].includes(String(error.code))) throw error;
+        if (attempt < 2) await delay(randomInt(15, 60) + attempt * 20);
+      }
+    }
+    throw new ApiProblem(503, 'RETRYABLE_BUSY', 'Transaction is busy, retry the same request');
   }
 
   private get connectionPool(): Pool {

@@ -14,11 +14,13 @@ const { AppModule } = require('../../dist/app.module');
 
 const api = '/api/v1';
 const secret = 'test-key-for-reservation-integration-suite';
+const signingKey = 'fixture-key-for-booking-integration';
 const initialEnv = {
   DATABASE_URL: process.env.DATABASE_URL,
   APP_ORIGIN: process.env.APP_ORIGIN,
   AUTH_JWT_SECRET: process.env.AUTH_JWT_SECRET,
   DEMO_PAYMENTS_ENABLED: process.env.DEMO_PAYMENTS_ENABLED,
+  SIM_WEBHOOK_SECRET: process.env.SIM_WEBHOOK_SECRET,
 };
 let pg;
 let app;
@@ -33,6 +35,7 @@ beforeAll(async () => {
   process.env.APP_ORIGIN = 'http://127.0.0.1:5173';
   process.env.AUTH_JWT_SECRET = secret;
   process.env.DEMO_PAYMENTS_ENABLED = 'false';
+  process.env.SIM_WEBHOOK_SECRET = signingKey;
   execSync('pnpm db:migrate:deploy', {
     cwd: resolve(__dirname, '../../../..'), env: { ...process.env }, stdio: 'pipe', timeout: 30_000,
   });
@@ -44,7 +47,7 @@ beforeAll(async () => {
   const { rows: [administrator] } = await pool.query(`INSERT INTO users(email_normalized,password_hash,role)
     VALUES ('hold-admin@example.test','fixture-only','ADMIN') RETURNING id`);
   admin = authToken(administrator.id);
-  app = await NestFactory.create(AppModule, { logger: false, abortOnError: false });
+  app = await NestFactory.create(AppModule, { logger: false, abortOnError: false, rawBody: true });
   app.use((incoming, outgoing, next) => {
     if (incoming.headers['x-ticketflow-test-drop'] === 'yes') {
       outgoing.json = () => {
@@ -115,6 +118,146 @@ function checkout(id, buyer = buyers[0], key = randomUUID()) {
 function simulate(id, body, buyer = buyers[0]) {
   return http.post(`${api}/demo/payments/${id}/result`).set('Authorization', buyer.token).send(body);
 }
+
+async function paymentFixture(seatCount = 2) {
+  const { event, seats } = await fixture(seatCount);
+  const { body: reservation } = await hold(event.id, seats).expect(201);
+  const { body: payment } = await checkout(reservation.id).expect(200);
+  const { rows: [{ provider_ref: providerRef }] } = await pool.query('SELECT provider_ref FROM payments WHERE id = $1', [payment.id]);
+  return { event, seats, reservation, payment, payload: {
+    eventId: randomUUID(), providerRef, status: 'SUCCEEDED',
+    amountMinor: payment.amountMinor, currency: payment.currency, occurredAt: new Date().toISOString(),
+  } };
+}
+
+function callback(payload, { sent, timestamp = String(Math.floor(Date.now() / 1000)), secret = signingKey } = {}) {
+  const raw = JSON.stringify(payload);
+  const signature = createHmac('sha256', secret).update(`${timestamp}.${raw}`).digest('hex');
+  return http.post(`${api}/payments/webhooks/simulator`).type('application/json')
+    .set('X-Sim-Timestamp', timestamp).set('X-Sim-Signature', signature).send(sent ?? raw);
+}
+
+test('signed webhook is atomic and deduplicated, and booking lists enforce ownership and pagination', async () => {
+  const { event, seats, reservation, payment, payload } = await paymentFixture();
+  await callback(payload, { sent: JSON.stringify({ ...payload, amountMinor: '1' }) }).expect(401);
+  await callback(payload, { timestamp: String(Math.floor(Date.now() / 1000) - 301) }).expect(401);
+  await callback({ ...payload, amountMinor: '0' }).expect(400);
+  await Promise.all(Array.from({ length: 3 }, () => callback(payload).expect(200, { disposition: 'CONFIRMED' })));
+  const collision = await callback({ ...payload, occurredAt: '2030-01-01T00:00:00.000Z' }).expect(409);
+  expect(collision.body.code).toBe('EVENT_ID_COLLISION');
+  await callback({ ...payload, eventId: randomUUID() }).expect(200, { disposition: 'NOOP' });
+  const { body: confirmed } = await http.get(`${api}/reservations/${reservation.id}`)
+    .set('Authorization', buyers[0].token).expect(200);
+  expect(confirmed.status).toBe('CONFIRMED');
+  expect(confirmed.bookingId).toEqual(expect.any(String));
+  const { body: booking } = await http.get(`${api}/bookings/${confirmed.bookingId}`)
+    .set('Authorization', buyers[0].token).expect(200);
+  expect(booking.tickets.map(ticket => ticket.seatId)).toEqual([...seats].sort());
+  expect(new Set(booking.tickets.map(ticket => ticket.code)).size).toBe(seats.length);
+  await http.get(`${api}/bookings/${confirmed.bookingId}`).set('Authorization', buyers[1].token).expect(404);
+  await http.get(`${api}/me/bookings`).set('Authorization', buyers[1].token).expect(200, { items: [], nextCursor: null });
+  await http.get(`${api}/payments/${payment.id}`).set('Authorization', buyers[0].token)
+    .expect(200, { ...payment, status: 'SUCCEEDED' });
+  const { rows: seatStatus } = await pool.query('SELECT DISTINCT status, reservation_id FROM event_seats WHERE event_id = $1', [event.id]);
+  expect(seatStatus).toEqual([{ status: 'SOLD', reservation_id: null }]);
+  const { rows: outbox } = await pool.query('SELECT event_type, payload FROM outbox_events WHERE aggregate_id = $1', [booking.id]);
+  expect(outbox).toEqual([{ event_type: 'booking.confirmed.v1', payload: { eventId: event.id, bookingId: booking.id } }]);
+
+  const another = await paymentFixture(1);
+  await callback(another.payload).expect(200, { disposition: 'CONFIRMED' });
+  const { body: page } = await http.get(`${api}/me/bookings?limit=1`).set('Authorization', buyers[0].token).expect(200);
+  expect(page.items[0].eventId).toBe(another.event.id);
+  await http.get(`${api}/me/bookings`).query({ limit: 1, cursor: page.nextCursor })
+    .set('Authorization', buyers[0].token).expect(200, { items: [booking], nextCursor: null });
+});
+
+test('payment checks the database deadline after a contended seat lock and refunds only once', async () => {
+  const { event, seats, reservation, payment, payload } = await paymentFixture(1);
+  const blocker = await pool.connect();
+  try {
+    await blocker.query('BEGIN');
+    await blocker.query('SELECT seat_id FROM event_seats WHERE event_id = $1 FOR UPDATE', [event.id]);
+    await pool.query("UPDATE reservations SET expires_at = clock_timestamp() + INTERVAL '700 milliseconds' WHERE id = $1", [reservation.id]);
+    const delivery = callback(payload).then(response => response);
+    let waitingBeforeDeadline = false;
+    for (let i = 0; i < 50 && !waitingBeforeDeadline; i += 1) {
+      const { rows: [state] } = await pool.query(`SELECT clock_timestamp() < expires_at AND EXISTS (
+        SELECT FROM pg_stat_activity WHERE query = 'SELECT lock_reservation_inventory($1)'
+          AND wait_event_type = 'Lock' AND pid <> pg_backend_pid()) AS blocked
+        FROM reservations WHERE id = $1`, [reservation.id]);
+      waitingBeforeDeadline = state.blocked;
+      if (!waitingBeforeDeadline) await delay(10);
+    }
+    await blocker.query('SELECT pg_sleep(GREATEST(0, EXTRACT(EPOCH FROM expires_at - clock_timestamp()))) FROM reservations WHERE id = $1', [reservation.id]);
+    await blocker.query('COMMIT');
+    const response = await delivery;
+    expect(waitingBeforeDeadline).toBe(true);
+    expect(response.status).toBe(200);
+    expect(response.body.disposition).toBe('REFUNDED');
+  } finally {
+    await blocker.query('ROLLBACK');
+    blocker.release();
+  }
+  await callback(payload).expect(200, { disposition: 'REFUNDED' });
+  await callback({ ...payload, eventId: randomUUID() }).expect(200, { disposition: 'NOOP' });
+  const { rows: refunds } = await pool.query('SELECT amount_minor::text, reason FROM payment_refunds WHERE payment_id = $1', [payment.id]);
+  expect(refunds).toEqual([{ amount_minor: payment.amountMinor, reason: 'HOLD_EXPIRED' }]);
+  await hold(event.id, seats, buyers[1]).expect(201);
+});
+
+test('mismatches are reviewed and outbox failure rolls back the booking and webhook claim', async () => {
+  const { reservation, payment, payload } = await paymentFixture(1);
+  await callback({ ...payload, eventId: randomUUID(), amountMinor: '1' }).expect(200, { disposition: 'REVIEW' });
+  await callback({ ...payload, eventId: randomUUID(), providerRef: randomUUID() }).expect(200, { disposition: 'REVIEW' });
+  const { rows: [reviewed] } = await pool.query('SELECT review_required FROM payments WHERE id = $1', [payment.id]);
+  expect(reviewed.review_required).toBe(true);
+  await pool.query(`CREATE FUNCTION reject_test_outbox() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN RAISE EXCEPTION 'fixture failure' USING ERRCODE = '55P03'; END $$;
+    CREATE TRIGGER reject_test_outbox BEFORE INSERT ON outbox_events FOR EACH ROW EXECUTE FUNCTION reject_test_outbox()`);
+  try {
+    await callback(payload).expect(503);
+    const { rows: [pending] } = await pool.query(`SELECT hold.status AS hold, payment.status AS payment,
+      (SELECT count(*)::int FROM bookings WHERE reservation_id = hold.id) AS bookings,
+      (SELECT count(*)::int FROM tickets WHERE reservation_id = hold.id) AS tickets,
+      (SELECT count(*)::int FROM payment_webhook_events WHERE provider_event_id = $2) AS webhooks
+      FROM reservations hold JOIN payments payment ON payment.reservation_id = hold.id WHERE hold.id = $1`,
+    [reservation.id, payload.eventId]);
+    expect(pending).toEqual({ hold: 'HELD', payment: 'PENDING', bookings: 0, tickets: 0, webhooks: 0 });
+  } finally {
+    await pool.query('DROP TRIGGER reject_test_outbox ON outbox_events; DROP FUNCTION reject_test_outbox()');
+  }
+  await callback(payload).expect(200, { disposition: 'CONFIRMED' });
+});
+
+test('real simulator delivery confirms a checkout and recovers the booking by reservation ID', async () => {
+  const { reservation, payment } = await paymentFixture(1);
+  process.env.DEMO_PAYMENTS_ENABLED = 'true';
+  let worker;
+  let exited;
+  try {
+    await simulate(payment.id, { result: 'SUCCEEDED' }).expect(202);
+    worker = spawn(process.execPath, [resolve(__dirname, '../../../worker/dist/main.js')], {
+      env: { ...process.env, SIM_WEBHOOK_URL: `${await app.getUrl()}${api}/payments/webhooks/simulator` },
+      stdio: 'ignore',
+    });
+    exited = once(worker, 'close');
+    let confirmed;
+    for (let i = 0; i < 100; i += 1) {
+      const response = await http.get(`${api}/reservations/${reservation.id}`).set('Authorization', buyers[0].token).expect(200);
+      if (response.body.status === 'CONFIRMED') {
+        confirmed = response.body;
+        break;
+      }
+      await delay(70);
+    }
+    expect(confirmed?.bookingId).toEqual(expect.any(String));
+    await http.get(`${api}/bookings/${confirmed.bookingId}`).set('Authorization', buyers[0].token).expect(200);
+  } finally {
+    process.env.DEMO_PAYMENTS_ENABLED = 'false';
+    worker?.kill();
+    await exited;
+  }
+}, 20_000);
 
 test('checkout serializes different keys, scopes reads and retains idempotency response', async () => {
   const { event, seats } = await fixture(2);
