@@ -30,8 +30,17 @@ WHERE (SELECT count(*) FROM tickets WHERE booking_id = booking.id) <>
 UNION ALL
 SELECT 'sold_inventory_mismatch', inventory.event_id || '/' || inventory.seat_id
 FROM event_seats inventory
-LEFT JOIN tickets ticket USING (event_id, seat_id)
+LEFT JOIN tickets ticket ON (ticket.event_id, ticket.seat_id) = (inventory.event_id, inventory.seat_id)
+  AND ticket.revoked_at IS NULL
 WHERE (inventory.status = 'SOLD') <> (ticket.id IS NOT NULL)
+UNION ALL
+SELECT 'ticket_refund_mismatch', ticket.id::text
+FROM tickets ticket LEFT JOIN ticket_refunds refund ON refund.ticket_id = ticket.id
+JOIN reservation_items item ON (item.event_id, item.reservation_id, item.seat_id)
+  = (ticket.event_id, ticket.reservation_id, ticket.seat_id)
+LEFT JOIN ticket_check_ins admission ON admission.ticket_id = ticket.id
+WHERE ticket.revoked_at IS DISTINCT FROM refund.refunded_at
+   OR (refund.ticket_id IS NOT NULL AND (refund.amount_minor <> item.price_minor OR admission.ticket_id IS NOT NULL))
 UNION ALL
 SELECT 'refund_payment_mismatch', payment.id::text
 FROM payments payment

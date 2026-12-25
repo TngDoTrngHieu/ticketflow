@@ -1,0 +1,19 @@
+name: ticketflow-rag
+x-inference: &inference
+  image: ghcr.io/ggml-org/llama.cpp@sha256:0bdbfe8a95b3dfb83830697b688eaf14dbd2ca890eab3eb88626d7d42e28d1e9
+  healthcheck:
+    test: ["CMD", "curl", "-fsS", "http://localhost:8080/health"]
+    interval: 5s
+    timeout: 4s
+    retries: 30
+services:
+  embedding:
+    <<: *inference
+    ports: ["127.0.0.1:18401:8080"]
+    volumes: ["${RAG_MODEL_DIR:-../ticketflow-rag-runtime}/qwen3-embedding.gguf:/model.gguf:ro"]
+    command: ["-m", "/model.gguf", "--host", "0.0.0.0", "--embedding", "--pooling", "last", "-c", "2048", "-ub", "2048", "-t", "4", "--log-disable"]
+  generator:
+    <<: *inference
+    ports: ["127.0.0.1:18402:8080"]
+    volumes: ["${RAG_MODEL_DIR:-../ticketflow-rag-runtime}/qwen3.gguf:/model.gguf:ro"]
+    command: ["-m", "/model.gguf", "--host", "0.0.0.0", "--reasoning", "off", "-np", "1", "-c", "4096", "-t", "4", "--log-disable"]

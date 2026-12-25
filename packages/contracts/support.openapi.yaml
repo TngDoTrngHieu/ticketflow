@@ -1,0 +1,91 @@
+openapi: 3.0.3
+info:
+  title: TicketFlow Support Chat
+  version: 1.2.0
+servers:
+  - url: /api/v1
+paths:
+  /support/chat:
+    get:
+      operationId: getSupportChatStatus
+      summary: Check whether the AI support mode is configured.
+      responses:
+        '200':
+          description: Availability of Gemini mode.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [enabled, retrievalEnabled, localEnabled]
+                properties:
+                  enabled: { type: boolean }
+                  retrievalEnabled: { type: boolean }
+                  localEnabled: { type: boolean }
+    post:
+      operationId: askSupportChat
+      summary: Answer a public TicketFlow question using the published event catalog.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [message]
+              properties:
+                message: { type: string, minLength: 1, maxLength: 240 }
+                mode: { type: string, enum: [gemini, retrieval, local], default: gemini }
+                history:
+                  type: array
+                  maxItems: 4
+                  items:
+                    type: object
+                    additionalProperties: false
+                    required: [role, text]
+                    properties:
+                      role: { type: string, enum: [user, assistant] }
+                      text: { type: string, minLength: 1, maxLength: 600 }
+                eventIds:
+                  type: array
+                  maxItems: 4
+                  items: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Plain-text support reply.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [answer, sources]
+                properties:
+                  answer: { type: string, maxLength: 1200 }
+                  sources:
+                    description: Public context retrieved by TicketFlow before generation.
+                    type: array
+                    maxItems: 6
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [kind, title, detail]
+                      properties:
+                        kind: { type: string, enum: [guide, event] }
+                        title: { type: string }
+                        detail: { type: string }
+        '400': { $ref: '#/components/responses/Problem' }
+        '429': { $ref: '#/components/responses/Problem' }
+        '503': { $ref: '#/components/responses/Problem' }
+components:
+  responses:
+    Problem:
+      description: Problem details.
+      content:
+        application/problem+json:
+          schema:
+            type: object
+            required: [type, title, status, code, requestId]
+            properties:
+              type: { type: string }
+              title: { type: string }
+              status: { type: integer }
+              code: { type: string }
+              requestId: { type: string }

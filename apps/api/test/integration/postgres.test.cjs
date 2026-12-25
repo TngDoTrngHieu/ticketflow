@@ -43,7 +43,7 @@ test('upgrades the previous reservation schema once and reports readiness indepe
   try {
     for (const previous of ['20261130000100_auth_sessions', '20261130000200_catalog',
       '20261130000300_reservations', '20261130000400_reservation_expiry', '20261130000500_payments',
-      '20261130000600_booking_confirmation']) {
+      '20261130000600_booking_confirmation', '20261130000700_notifications']) {
       const migration = resolve(workspaceRoot, 'packages/database/prisma/migrations', previous, 'migration.sql');
       await pool.query(readFileSync(migration, 'utf8'));
       migrate(`pnpm --filter @ticketflow/database exec prisma migrate resolve --applied ${previous}`);
@@ -69,6 +69,12 @@ test('upgrades the previous reservation schema once and reports readiness indepe
       { migration_name: '20261130000500_payments' },
       { migration_name: '20261130000600_booking_confirmation' },
       { migration_name: '20261130000700_notifications' },
+      { migration_name: '20261215000900_ticket_check_in' },
+      { migration_name: '20261215000950_event_promotion' },
+      { migration_name: '20261215001000_sandbox_payment_providers' },
+      { migration_name: '20261216000000_ticket_revocations' },
+      { migration_name: '20261216010000_event_performers' },
+      { migration_name: '20261216020000_event_sales_closure' },
     ]);
   } finally {
     await pool.end();

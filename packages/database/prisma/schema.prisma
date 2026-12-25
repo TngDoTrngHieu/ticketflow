@@ -81,9 +81,12 @@ model Event {
   venueId      String      @map("venue_id") @db.Uuid
   venue        Venue       @relation(fields: [venueId], references: [id], onDelete: Restrict, onUpdate: NoAction)
   title        String
+  description  String      @default("")
+  performers   String      @default("")
   status       EventStatus @default(DRAFT)
   saleStartsAt DateTime    @map("sale_starts_at") @db.Timestamptz(6)
   saleEndsAt   DateTime    @map("sale_ends_at") @db.Timestamptz(6)
+  salesClosedAt DateTime?  @map("sales_closed_at") @db.Timestamptz(6)
   startsAt     DateTime    @map("starts_at") @db.Timestamptz(6)
   priceMinor   BigInt      @map("price_minor")
   currency     String

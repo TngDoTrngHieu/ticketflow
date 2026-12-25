@@ -5,13 +5,14 @@ import { RedisModule } from '../redis/redis.module';
 import { BookingController } from './booking.controller';
 import { BookingService } from './booking.service';
 import { PaymentController } from './payment.controller';
+import { PaymentResultService } from './payment-result.service';
 import { PaymentService } from './payment.service';
+import { SandboxWebhookController } from './sandbox-webhook.controller';
 import { SimulatorWebhookController } from './simulator-webhook.controller';
-import { SimulatorWebhookService } from './simulator-webhook.service';
 
 @Module({
   imports: [AuthModule, DatabaseModule, RedisModule],
-  controllers: [PaymentController, BookingController, SimulatorWebhookController],
-  providers: [PaymentService, BookingService, SimulatorWebhookService],
+  controllers: [PaymentController, BookingController, SimulatorWebhookController, SandboxWebhookController],
+  providers: [PaymentService, BookingService, PaymentResultService],
 })
 export class PaymentModule {}

@@ -86,7 +86,8 @@ export class SimulatorDelivery implements OnModuleInit, OnApplicationShutdown {
   private async reconcile(pool: Pool) {
     const { rows: [stale] } = await pool.query<{ count: string }>(
       `SELECT count(*) FROM payments payment
-       WHERE payment.status = 'PENDING' AND payment.created_at <= statement_timestamp() - INTERVAL '10 minutes'
+       WHERE payment.provider = 'simulator' AND payment.status = 'PENDING'
+         AND payment.created_at <= statement_timestamp() - INTERVAL '10 minutes'
          AND NOT EXISTS (SELECT FROM simulator_results result WHERE result.provider_ref = payment.provider_ref)`,
     );
     if (stale.count !== '0') this.logger.warn(`${stale.count} pending simulator payments have no outcome after 10 minutes`);

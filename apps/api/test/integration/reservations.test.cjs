@@ -16,6 +16,9 @@ const jwt = require('jsonwebtoken');
 const { Pool } = require('pg');
 const request = require('supertest');
 const { AppModule } = require('../../dist/app.module');
+const { DatabaseService } = require('../../dist/modules/database/database.service');
+const { PaymentResultService } = require('../../dist/modules/payments/payment-result.service');
+const { reconcileSandbox } = require('../../dist/modules/payments/sandbox-reconciliation');
 const { assertResponse } = require('../integration-support/contract.cjs');
 const brokerTools = require('../../../worker/dist/notification-broker');
 const { recordNotification } = require('../../../worker/dist/notification-store');
@@ -190,6 +193,10 @@ test('Redis catalog TTL and invalidation preserve current inventory, atomic quot
     await protectedHttp.post(`${api}/admin/events/${event.id}/publish`).set('Authorization', admin).expect(200);
     const refreshed = await list();
     expect(refreshed.body.items.some(item => item.id === event.id)).toBe(true);
+    const support = await protectedHttp.post(`${api}/support/chat`)
+      .send({ mode: 'retrieval', message: 'Còn ghế không?', eventIds: [event.id] }).expect(200);
+    expect(support.body.sources).toEqual([expect.objectContaining({ kind: 'event', title: event.title })]);
+    expect(support.body.answer).toContain('1 ghế trống');
     const detail = () => protectedHttp.get(`${api}/events/${event.id}`).expect(200);
     await detail();
     const version = await redis.get('tf:catalog:generation');
@@ -414,8 +421,374 @@ test('RabbitMQ recovers unpublished claims, deduplicates unacked delivery, and b
   }
 }, 150_000);
 
+test('MoMo local checkout rejects simulator and issues a ticket from a query without IPN', async () => {
+  const config = {
+    MOMO_LOCAL_QUERY: 'true', DEMO_PAYMENTS_ENABLED: 'false', PAYMENT_SANDBOX_CALLBACK_ORIGIN: '',
+    APP_ORIGIN: 'http://127.0.0.1:15181', MOMO_PARTNER_CODE: 'TF_MOMO_QUERY',
+    MOMO_ACCESS_KEY: 'fixture-access', MOMO_SECRET_KEY: 'fixture-secret',
+  };
+  const saved = Object.fromEntries(Object.keys(config).map(name => [name, process.env[name]]));
+  Object.assign(process.env, config);
+  let code = 1000;
+  const requests = jest.spyOn(global, 'fetch').mockImplementation(async (url, options) => {
+    const { requestId, orderId, partnerCode, ipnUrl } = JSON.parse(options.body);
+    const response = { requestId, orderId, partnerCode, amount: 150000, responseTime: Date.now(), message: 'OK' };
+    if (url.endsWith('/create')) {
+      expect(ipnUrl).toBe('http://127.0.0.1:15181/api/v1/payments/webhooks/momo');
+      return Response.json({ ...response, resultCode: 0, payUrl: 'https://test-payment.momo.vn/v2/gateway/pay?t=fixture' });
+    }
+    return Response.json({ ...response, resultCode: code, transId: 123456 });
+  });
+  try {
+    const { event, seats } = await fixture(1);
+    const buyer = buyers[48];
+    const { body: reservation } = await hold(event.id, seats, buyer).expect(201);
+    await checkout(reservation.id, buyer).expect(503);
+    const { body: payment } = await checkout(reservation.id, buyer).send({ provider: 'momo' }).expect(200);
+    expect(payment.provider).toBe('momo');
+    const sweep = () => reconcileSandbox(app.get(DatabaseService), app.get(PaymentResultService), 'momo');
+    await sweep();
+    const read = () => http.get(`${api}/reservations/${reservation.id}`).set('Authorization', buyer.token).expect(200);
+    expect((await read()).body.status).toBe('HELD');
+    code = 0;
+    await Promise.all([sweep(), sweep()]);
+    const confirmed = (await read()).body;
+    expect(confirmed.status).toBe('CONFIRMED');
+    const { rows } = await pool.query('SELECT seat_id FROM tickets WHERE booking_id=$1', [confirmed.bookingId]);
+    expect(rows).toEqual([{ seat_id: seats[0] }]);
+  } finally {
+    requests.mockRestore();
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+});
+
+test('MoMo IPN verifies the signature and amount, then issues each ticket once on retry', async () => {
+  const config = {
+    MOMO_PARTNER_CODE: 'TF_MOMO_TEST',
+    MOMO_ACCESS_KEY: 'fixture-access',
+    MOMO_SECRET_KEY: 'fixture-signing-key',
+  };
+  const previous = Object.fromEntries(
+    [...Object.keys(config), 'PAYMENT_SANDBOX_CALLBACK_ORIGIN'].map(name => [name, process.env[name]]),
+  );
+  Object.assign(process.env, config);
+  delete process.env.PAYMENT_SANDBOX_CALLBACK_ORIGIN;
+  try {
+    const { rows: [{ id }] } = await pool.query(`INSERT INTO users (email_normalized, password_hash)
+      VALUES ('momo-ipn-fixture@example.test', 'fixture-only') RETURNING id`);
+    const buyer = { id, token: authToken(id) };
+    const { event, seats } = await fixture(2);
+    const { body: reservation } = await hold(event.id, seats, buyer).expect(201);
+    const { rows: [payment] } = await pool.query(`INSERT INTO payments
+      (reservation_id, provider, amount_minor, currency)
+      SELECT id, 'momo', total_minor, currency FROM reservations WHERE id = $1
+      RETURNING id, provider_ref, amount_minor::int`, [reservation.id]);
+    const fields = {
+      partnerCode: config.MOMO_PARTNER_CODE, orderId: payment.provider_ref, requestId: payment.provider_ref,
+      amount: payment.amount_minor, extraData: '', message: 'OK', orderInfo: 'TicketFlow integration fixture',
+      orderType: 'momo_wallet', payType: 'qr', responseTime: Date.now(), resultCode: 0, transId: 12345678,
+    };
+    const path = `${api}/payments/webhooks/momo`;
+    function signed(payload) {
+      const signable = { accessKey: config.MOMO_ACCESS_KEY, ...payload };
+      const source = Object.keys(signable).sort().map(key => `${key}=${signable[key]}`).join('&');
+      return { ...payload, signature: createHmac('sha256', config.MOMO_SECRET_KEY).update(source).digest('hex') };
+    }
+    const notice = signed(fields);
+    await http.post(path).send({ ...notice, amount: 1 }).expect(401);
+    await http.post(path).send(signed({ ...fields, amount: 1 })).expect(400)
+      .expect(({ body }) => expect(body.code).toBe('INVALID_AMOUNT'));
+    const unknown = randomUUID();
+    await http.post(path).send(signed({ ...fields, orderId: unknown, requestId: unknown })).expect(404);
+    await http.get(`${api}/payments/${payment.id}`).set('Authorization', buyer.token).expect(200)
+      .expect(({ body }) => expect(body.status).toBe('PENDING'));
+
+    const started = Promise.withResolvers();
+    const lookup = jest.spyOn(global, 'fetch').mockImplementation(async (_url, options) => {
+      const { requestId } = JSON.parse(options.body);
+      started.resolve();
+      return Response.json({ ...fields, requestId });
+    });
+    try {
+      const sweep = () => reconcileSandbox(app.get(DatabaseService), app.get(PaymentResultService), 'momo');
+      const deliver = () => started.promise.then(() => http.post(path).send(notice).expect(204, ''));
+      await Promise.all([sweep(), sweep(), deliver(), deliver()]);
+      expect(lookup).toHaveBeenCalled();
+      await sweep();
+    } finally {
+      lookup.mockRestore();
+    }
+    const { body: confirmed } = await http.get(`${api}/reservations/${reservation.id}`)
+      .set('Authorization', buyer.token).expect(200);
+    expect(confirmed.status).toBe('CONFIRMED');
+    const { body: booking } = await http.get(`${api}/bookings/${confirmed.bookingId}`)
+      .set('Authorization', buyer.token).expect(200);
+    expect(booking.tickets.map(ticket => ticket.seatId)).toEqual([...seats].sort());
+    const { rows: [counts] } = await pool.query(`SELECT
+      (SELECT count(*)::int FROM bookings WHERE payment_id = $1) AS bookings,
+      (SELECT count(*)::int FROM payment_webhook_events WHERE payment_id = $1 AND provider = 'momo') AS callbacks`, [payment.id]);
+    expect(counts).toEqual({ bookings: 1, callbacks: 1 });
+  } finally {
+    for (const [name, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  }
+});
+
+test('NCB sandbox checkout has a stable intent and accepts only signed matching VNPAY IPNs', async () => {
+  const config = {
+    VNPAY_TMN_CODE: 'TFTEST01',
+    VNPAY_HASH_SECRET: 'fixture-vnpay-signing-key',
+    PAYMENT_SANDBOX_CALLBACK_ORIGIN: 'https://hooks.example.test',
+  };
+  const previous = Object.fromEntries(Object.keys(config).map(name => [name, process.env[name]]));
+  Object.assign(process.env, config);
+  try {
+    const { rows: [{ id }] } = await pool.query(`INSERT INTO users (email_normalized, password_hash)
+      VALUES ('vnpay-ipn-fixture@example.test', 'fixture-only') RETURNING id`);
+    const buyer = { id, token: authToken(id) };
+    const { event, seats } = await fixture(1);
+    const { body: reservation } = await hold(event.id, seats, buyer).expect(201);
+    const start = () => checkout(reservation.id, buyer).send({ provider: 'vnpay' }).expect(200);
+    const [first, second] = await Promise.all([start(), start()]);
+    expect(second.body).toEqual(first.body);
+    const { body: payment } = first;
+    const redirect = new URL(payment.checkoutUrl);
+    expect(redirect.origin).toBe('https://sandbox.vnpayment.vn');
+    expect(redirect.pathname).toBe('/paymentv2/vpcpay.html');
+    expect(redirect.searchParams.get('vnp_BankCode')).toBe('NCB');
+    expect(redirect.searchParams.get('vnp_TmnCode')).toBe(config.VNPAY_TMN_CODE);
+    expect(redirect.searchParams.get('vnp_ReturnUrl')).toBe(`${process.env.APP_ORIGIN}/?event=${event.id}`);
+    const checkoutSignature = redirect.searchParams.get('vnp_SecureHash');
+    redirect.searchParams.delete('vnp_SecureHash');
+    redirect.searchParams.sort();
+    expect(checkoutSignature).toBe(createHmac('sha512', config.VNPAY_HASH_SECRET)
+      .update(redirect.searchParams.toString()).digest('hex'));
+    await checkout(reservation.id, buyer).expect(409).expect(({ body }) => expect(body.code).toBe('PAYMENT_PROVIDER_LOCKED'));
+
+    function notify(amount, validSignature = true) {
+      const params = new URLSearchParams({
+        vnp_Amount: amount, vnp_BankCode: 'NCB', vnp_ResponseCode: '00', vnp_TmnCode: config.VNPAY_TMN_CODE,
+        vnp_TransactionNo: '1234567', vnp_TransactionStatus: '00', vnp_TxnRef: redirect.searchParams.get('vnp_TxnRef'),
+      });
+      params.sort();
+      const digest = createHmac('sha512', config.VNPAY_HASH_SECRET).update(params.toString()).digest('hex');
+      params.append('vnp_SecureHash', validSignature ? digest : '0'.repeat(128));
+      return http.get(`${api}/payments/webhooks/vnpay?${params}`).expect(200);
+    }
+
+    const amount = redirect.searchParams.get('vnp_Amount');
+    delete process.env.PAYMENT_SANDBOX_CALLBACK_ORIGIN;
+    await notify(amount, false).expect(({ body }) => expect(body.RspCode).toBe('97'));
+    await notify('10000').expect(({ body }) => expect(body.RspCode).toBe('04'));
+    const requestIds = new Set();
+    let responseAmount = '10000';
+    const queryDr = jest.spyOn(global, 'fetch').mockImplementation(async (url, options) => {
+      expect(url).toBe('https://sandbox.vnpayment.vn/merchant_webapi/api/transaction');
+      const body = JSON.parse(options.body);
+      const sign = values => createHmac('sha512', config.VNPAY_HASH_SECRET).update(values.join('|')).digest('hex');
+      expect(body.vnp_SecureHash).toBe(sign([body.vnp_RequestId, '2.1.0', 'querydr', config.VNPAY_TMN_CODE,
+        redirect.searchParams.get('vnp_TxnRef'), redirect.searchParams.get('vnp_CreateDate'),
+        body.vnp_CreateDate, '127.0.0.1', body.vnp_OrderInfo]));
+      requestIds.add(body.vnp_RequestId);
+      const data = {
+        vnp_ResponseId: '12345', vnp_Command: 'querydr', vnp_ResponseCode: '00', vnp_Message: 'Success',
+        vnp_TmnCode: config.VNPAY_TMN_CODE, vnp_TxnRef: body.vnp_TxnRef, vnp_Amount: responseAmount,
+        vnp_BankCode: 'NCB', vnp_PayDate: body.vnp_CreateDate, vnp_TransactionNo: '1234567',
+        vnp_TransactionType: '01', vnp_TransactionStatus: '00', vnp_OrderInfo: 'TicketFlow',
+        vnp_PromotionCode: '', vnp_PromotionAmount: '',
+      };
+      return Response.json({ ...data, vnp_SecureHash: sign(Object.values(data)) });
+    });
+    try {
+      const sweep = () => reconcileSandbox(app.get(DatabaseService), app.get(PaymentResultService), 'vnpay');
+      await sweep();
+      expect((await pool.query('SELECT status FROM payments WHERE id=$1', [payment.id])).rows[0].status).toBe('PENDING');
+      responseAmount = amount;
+      await Promise.all([sweep(), sweep()]);
+      expect(requestIds.size).toBe(3);
+      expect((await pool.query('SELECT status FROM payments WHERE id=$1', [payment.id])).rows[0].status).toBe('SUCCEEDED');
+    } finally {
+      queryDr.mockRestore();
+    }
+    await Promise.all([notify(amount), notify(amount)]);
+    await http.get(`${api}/payments/${payment.id}`).set('Authorization', buyer.token).expect(200)
+      .expect(({ body }) => expect(body.status).toBe('SUCCEEDED'));
+    const { rows: [counts] } = await pool.query(`SELECT
+      (SELECT count(*)::int FROM bookings WHERE payment_id = $1) AS bookings,
+      (SELECT count(*)::int FROM payment_webhook_events WHERE payment_id = $1) AS callbacks`, [payment.id]);
+    expect(counts).toEqual({ bookings: 1, callbacks: 1 });
+    const { rows: [ticket] } = await pool.query('SELECT code FROM tickets WHERE reservation_id = $1', [reservation.id]);
+    const ticketPath = `${api}/admin/events/${event.id}/tickets/${ticket.code}`;
+    const external = (method, suffix) => http[method](`${ticketPath}${suffix}`).set('Authorization', admin);
+    const scan = () => http.post(`${api}/admin/events/${event.id}/check-ins`).set('Authorization', admin).send({ code: ticket.code });
+    await external('delete', '').expect(409).expect(({ body }) => expect(body.code).toBe('REFUND_CONFIRMATION_REQUIRED'));
+    await external('get', '/refund').expect(200).expect(({ body }) => expect(body).toEqual({
+      provider: 'vnpay', providerRef: redirect.searchParams.get('vnp_TxnRef'), amountMinor: '150000', refundPending: false,
+    }));
+    await external('post', '/refund/start').expect(204);
+    await scan().expect(409).expect(({ body }) => expect(body.code).toBe('TICKET_REFUND_PENDING'));
+    await hold(event.id, seats, buyers[1]).expect(409);
+    await external('delete', '/refund').expect(204);
+    await external('get', '/refund').expect(200).expect(({ body }) => expect(body.refundPending).toBe(false));
+    await external('post', '/refund/start').expect(204);
+    await external('post', '/refund').send({ reference: 'REFUND-NCB-FIXTURE' }).expect(204);
+    await scan().expect(409).expect(({ body }) => expect(body.code).toBe('TICKET_REVOKED'));
+    const { body: seatMap } = await http.get(`${api}/events/${event.id}/seats`).expect(200);
+    expect(seatMap.items[0].status).toBe('AVAILABLE');
+  } finally {
+    for (const [name, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  }
+});
+
+test('sales reports count confirmed payments once, exclude pending checkout and summarize beyond the page', async () => {
+  const search = `Sales fixture ${randomUUID()}`;
+  const { event, seats } = await fixture(3);
+  const { event: empty } = await fixture(2);
+  await pool.query('UPDATE events SET title = $2 WHERE id = $1', [event.id, `${search} sold`]);
+  await pool.query('UPDATE events SET title = $2 WHERE id = $1', [empty.id, `${search} empty`]);
+  const { body: paid } = await hold(event.id, seats.slice(0, 2), buyers[0]).expect(201);
+  const { body: payment } = await checkout(paid.id, buyers[0]).expect(200);
+  const { rows: [{ provider_ref: providerRef }] } = await pool.query('SELECT provider_ref FROM payments WHERE id = $1', [payment.id]);
+  await callback({ eventId: randomUUID(), providerRef, amountMinor: payment.amountMinor, currency: 'VND',
+    status: 'SUCCEEDED', occurredAt: new Date().toISOString() }).expect(200);
+  const { body: pending } = await hold(event.id, seats.slice(2), buyers[1]).expect(201);
+  await checkout(pending.id, buyers[1]).expect(200);
+  const { rows: [ticket] } = await pool.query('SELECT code FROM tickets WHERE reservation_id = $1 LIMIT 1', [paid.id]);
+  await http.post(`${api}/admin/events/${event.id}/check-ins`).set('Authorization', admin).send({ code: ticket.code }).expect(200);
+
+  const path = `${api}/admin/sales-reports`;
+  await http.get(path).expect(401);
+  await http.get(path).set('Authorization', buyers[0].token).expect(403);
+  await http.get(path).set('Authorization', admin).query({ limit: 0 }).expect(400);
+  const first = await http.get(path).set('Authorization', admin).query({ search, limit: 1 }).expect(200);
+  await assertResponse('payments.openapi.yaml', '/admin/sales-reports', 'get', first);
+  expect(first.body.summary).toEqual({ events: 2, seatCapacity: 5, soldTickets: 2, checkedInTickets: 1,
+    confirmedBookings: 1, revenueMinor: '300000' });
+  const next = await http.get(path).set('Authorization', admin).query({ search, limit: 1, cursor: first.body.nextCursor }).expect(200);
+  expect(next.body.nextCursor).toBeNull();
+  expect(next.body.summary).toEqual(first.body.summary);
+  const rows = [...first.body.items, ...next.body.items];
+  expect(rows.find(row => row.id === event.id)).toMatchObject({ seatCapacity: 3, soldTickets: 2, revenueMinor: '300000' });
+  expect(rows.find(row => row.id === empty.id)).toMatchObject({ seatCapacity: 2, soldTickets: 0, revenueMinor: '0' });
+});
+
+test('ticket admission is event-scoped and one of two concurrent admins records the first scan', async () => {
+  const { event, reservation, payload } = await paymentFixture(1);
+  await callback(payload).expect(200, { disposition: 'CONFIRMED' });
+  const { rows: [ticket] } = await pool.query('SELECT id, code FROM tickets WHERE reservation_id = $1', [reservation.id]);
+  const { rows: [second] } = await pool.query(`INSERT INTO users(email_normalized,password_hash,role)
+    VALUES ('second-check-in@example.test','fixture-only','ADMIN') RETURNING id`);
+  const path = id => `${api}/admin/events/${id}/check-ins`;
+  const scan = token => http.post(path(event.id)).set('Authorization', token).send({ code: ticket.code });
+  await http.post(path(event.id)).send({ code: ticket.code }).expect(401);
+  await scan(buyers[0].token).expect(403);
+  await http.post(path(randomUUID())).set('Authorization', admin).send({ code: ticket.code }).expect(404);
+  const responses = await Promise.all([scan(admin).expect(200), scan(authToken(second.id)).expect(200)]);
+  expect(responses.map(({ body }) => body.status).sort()).toEqual(['ALREADY_CHECKED_IN', 'CHECKED_IN']);
+  expect(responses[0].body.checkedInAt).toBe(responses[1].body.checkedInAt);
+  await assertResponse('payments.openapi.yaml', '/admin/events/{eventId}/check-ins', 'post', responses[0]);
+  const { rows } = await pool.query('SELECT ticket_id, checked_by FROM ticket_check_ins WHERE ticket_id = $1', [ticket.id]);
+  expect(rows).toHaveLength(1);
+  expect(rows[0].checked_by === second.id).toBe(responses[1].body.status === 'CHECKED_IN');
+});
+
+test('closing sales rejects a waiting and new hold while an earlier hold can finish payment', async () => {
+  const { event, seats } = await fixture(2);
+  const { event: draft } = await fixture(1, { publish: false });
+  const buyer = buyers[12];
+  const key = randomUUID();
+  const { body: held } = await hold(event.id, [seats[0]], buyer, key).expect(201);
+  const closePath = id => `${api}/admin/events/${id}/close-sales`;
+  const close = id => http.post(closePath(id)).set('Authorization', admin);
+  await http.post(closePath(event.id)).set('Authorization', buyer.token).expect(403);
+  await close(draft.id).expect(409).expect(({ body }) => expect(body.code).toBe('EVENT_NOT_PUBLISHED'));
+  const blocker = await pool.connect();
+  let waiting;
+  let salesClosedAt;
+  try {
+    await blocker.query('BEGIN');
+    const { rows: [{ pid }] } = await blocker.query('SELECT pg_backend_pid() AS pid');
+    await blocker.query('SELECT 1 FROM event_seats WHERE event_id = $1 AND seat_id = $2 FOR UPDATE', [event.id, seats[1]]);
+    waiting = hold(event.id, [seats[1]], buyers[13]).then(response => response);
+    await waitFor(async () => {
+      const { rows: [row] } = await pool.query(`SELECT EXISTS (
+        SELECT FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))
+          AND query LIKE 'SELECT status FROM event_seats%FOR UPDATE'
+      ) AS waiting`, [pid]);
+      return row.waiting;
+    }, 'hold waiting for its seat lock', 1800);
+    const closed = await close(event.id).expect(200);
+    await assertResponse('catalog.openapi.json', '/admin/events/{eventId}/close-sales', 'post', closed);
+    ({ salesClosedAt } = closed.body);
+    expect(salesClosedAt).toEqual(expect.any(String));
+    expect(closed.body.saleEndsAt).toBe(event.saleEndsAt);
+    await blocker.query('COMMIT');
+  } finally {
+    await blocker.query('ROLLBACK');
+    blocker.release();
+    await waiting;
+  }
+  expect((await waiting).body.code).toBe('SALE_CLOSED');
+  expect((await waiting).status).toBe(409);
+  await close(event.id).expect(200).expect(({ body }) => expect(body.salesClosedAt).toBe(salesClosedAt));
+  await hold(event.id, [seats[1]], buyers[13]).expect(409).expect(({ body }) => expect(body.code).toBe('SALE_CLOSED'));
+  await hold(event.id, [seats[0]], buyer, key).expect(201, held);
+  const { body: payment } = await checkout(held.id, buyer).expect(200);
+  const { rows: [{ provider_ref: providerRef }] } = await pool.query('SELECT provider_ref FROM payments WHERE id = $1', [payment.id]);
+  await callback({ eventId: randomUUID(), providerRef, amountMinor: payment.amountMinor, currency: 'VND',
+    occurredAt: new Date().toISOString(), status: 'SUCCEEDED' }).expect(200, { disposition: 'CONFIRMED' });
+  const { body: map } = await http.get(`${api}/events/${event.id}/seats`).expect(200);
+  expect(map.salesClosedAt).toBe(salesClosedAt);
+  expect(map.items.map(seat => seat.status).sort()).toEqual(['AVAILABLE', 'SOLD']);
+});
+
+test('ticket refunds are idempotent, block the old QR, and make the same seat sellable again', async () => {
+  const buyer = buyers[8];
+  const { event, seats, reservation, payload, payment } = await paymentFixture(2, buyer);
+  await callback(payload).expect(200, { disposition: 'CONFIRMED' });
+  const { rows: [refundable, racing] } = await pool.query('SELECT id, code, seat_id FROM tickets WHERE reservation_id = $1 ORDER BY id',
+    [reservation.id]);
+  const path = ticket => `${api}/admin/events/${event.id}/tickets/${ticket.code}`;
+  const scan = ticket => http.post(`${api}/admin/events/${event.id}/check-ins`).set('Authorization', admin).send({ code: ticket.code });
+  const refund = ticket => http.delete(path(ticket)).set('Authorization', admin);
+  await http.delete(path(refundable)).set('Authorization', buyer.token).expect(403);
+  await http.get(`${path(refundable)}/refund`).set('Authorization', admin).expect(200)
+    .expect(({ body }) => expect(body).toMatchObject({ provider: 'simulator', amountMinor: '150000' }));
+  await Promise.all([refund(refundable).expect(204), refund(refundable).expect(204)]);
+  await scan(refundable).expect(409).expect(({ body }) => expect(body.code).toBe('TICKET_REVOKED'));
+  const { rows: [receipt] } = await pool.query('SELECT amount_minor::text FROM ticket_refunds WHERE ticket_id = $1', [refundable.id]);
+  expect(receipt.amount_minor).toBe('150000');
+  const { body: report } = await http.get(`${api}/admin/sales-reports`).set('Authorization', admin)
+    .query({ search: event.title, limit: 100 }).expect(200);
+  expect(report.items.find(item => item.id === event.id)).toMatchObject({ revenueMinor: '150000', soldTickets: 1 });
+  const [admission, cancellation] = await Promise.all([scan(racing), refund(racing)]);
+  expect([admission.status, cancellation.status]).toEqual(admission.status === 200 ? [200, 409] : [409, 204]);
+  if (admission.status === 200) expect(cancellation.body.code).toBe('TICKET_ALREADY_CHECKED_IN');
+  else expect(admission.body.code).toBe('TICKET_REVOKED');
+
+  const { body: rebooked } = await hold(event.id, [refundable.seat_id], buyers[9]).expect(201);
+  const { body: resale } = await checkout(rebooked.id, buyers[9]).expect(200);
+  const { rows: [{ provider_ref: providerRef }] } = await pool.query('SELECT provider_ref FROM payments WHERE id = $1', [resale.id]);
+  await callback({ ...payload, providerRef, eventId: randomUUID(), amountMinor: resale.amountMinor }).expect(200, { disposition: 'CONFIRMED' });
+  const { rows: [counts] } = await pool.query(`SELECT count(*)::int AS total, count(*) FILTER (WHERE revoked_at IS NULL)::int AS active
+    FROM tickets WHERE event_id = $1 AND seat_id = $2`, [event.id, refundable.seat_id]);
+  expect(counts).toEqual({ total: 2, active: 1 });
+  expect(seats).toContain(refundable.seat_id);
+  await http.get(`${api}/payments/${payment.id}`).set('Authorization', buyer.token).expect(200)
+    .expect(({ body }) => expect(body.status).toBe('SUCCEEDED'));
+});
+
 test('signed webhook is atomic and deduplicated, and booking lists enforce ownership and pagination', async () => {
-  const { event, seats, reservation, payment, payload } = await paymentFixture();
+  const buyer = buyers[7];
+  const { event, seats, reservation, payment, payload } = await paymentFixture(2, buyer);
   const tampered = await callback(payload, { sent: JSON.stringify({ ...payload, amountMinor: '1' }) }).expect(401);
   await assertResponse('payments.openapi.yaml', '/payments/webhooks/simulator', 'post', tampered);
   await callback(payload, { timestamp: String(Math.floor(Date.now() / 1000) - 301) }).expect(401);
@@ -426,30 +799,38 @@ test('signed webhook is atomic and deduplicated, and booking lists enforce owner
   expect(collision.body.code).toBe('EVENT_ID_COLLISION');
   await callback({ ...payload, eventId: randomUUID() }).expect(200, { disposition: 'NOOP' });
   const { body: confirmed } = await http.get(`${api}/reservations/${reservation.id}`)
-    .set('Authorization', buyers[0].token).expect(200);
+    .set('Authorization', buyer.token).expect(200);
   expect(confirmed.status).toBe('CONFIRMED');
   expect(confirmed.bookingId).toEqual(expect.any(String));
   const bookingResponse = await http.get(`${api}/bookings/${confirmed.bookingId}`)
-    .set('Authorization', buyers[0].token).expect(200);
+    .set('Authorization', buyer.token).expect(200);
   await assertResponse('payments.openapi.yaml', '/bookings/{bookingId}', 'get', bookingResponse);
   const { body: booking } = bookingResponse;
+  expect(booking.event).toMatchObject({
+    title: event.title, venueName: 'Reservation test hall', coverImageId: null,
+  });
+  expect(new Date(booking.event.startsAt).toISOString()).toBe(event.startsAt);
   expect(booking.tickets.map(ticket => ticket.seatId)).toEqual([...seats].sort());
+  expect(booking.tickets.map(ticket => ticket.seatNumber).sort()).toEqual(['1', '2']);
+  for (const ticket of booking.tickets) {
+    expect(ticket).toMatchObject({ section: 'Main', rowLabel: 'A', checkedInAt: null });
+  }
   expect(new Set(booking.tickets.map(ticket => ticket.code)).size).toBe(seats.length);
   await http.get(`${api}/bookings/${confirmed.bookingId}`).set('Authorization', buyers[1].token).expect(404);
   await http.get(`${api}/me/bookings`).set('Authorization', buyers[1].token).expect(200, { items: [], nextCursor: null });
-  await http.get(`${api}/payments/${payment.id}`).set('Authorization', buyers[0].token)
+  await http.get(`${api}/payments/${payment.id}`).set('Authorization', buyer.token)
     .expect(200, { ...payment, status: 'SUCCEEDED' });
   const { rows: seatStatus } = await pool.query('SELECT DISTINCT status, reservation_id FROM event_seats WHERE event_id = $1', [event.id]);
   expect(seatStatus).toEqual([{ status: 'SOLD', reservation_id: null }]);
   const { rows: outbox } = await pool.query('SELECT event_type, payload FROM outbox_events WHERE aggregate_id = $1', [booking.id]);
   expect(outbox).toEqual([{ event_type: 'booking.confirmed.v1', payload: { eventId: event.id, bookingId: booking.id } }]);
 
-  const another = await paymentFixture(1);
+  const another = await paymentFixture(1, buyer);
   await callback(another.payload).expect(200, { disposition: 'CONFIRMED' });
-  const { body: page } = await http.get(`${api}/me/bookings?limit=1`).set('Authorization', buyers[0].token).expect(200);
+  const { body: page } = await http.get(`${api}/me/bookings?limit=1`).set('Authorization', buyer.token).expect(200);
   expect(page.items[0].eventId).toBe(another.event.id);
   await http.get(`${api}/me/bookings`).query({ limit: 1, cursor: page.nextCursor })
-    .set('Authorization', buyers[0].token).expect(200, { items: [booking], nextCursor: null });
+    .set('Authorization', buyer.token).expect(200, { items: [booking], nextCursor: null });
 });
 
 test('payment checks the database deadline after a contended seat lock and refunds only once', async () => {

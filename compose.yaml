@@ -22,6 +22,18 @@ services:
       AUTH_JWT_SECRET: ${AUTH_JWT_SECRET:-}
       DEMO_PAYMENTS_ENABLED: ${DEMO_PAYMENTS_ENABLED:-false}
       SIM_WEBHOOK_SECRET: ${SIM_WEBHOOK_SECRET:-}
+      PAYMENT_SANDBOX_CALLBACK_ORIGIN: ${PAYMENT_SANDBOX_CALLBACK_ORIGIN:-}
+      MOMO_LOCAL_QUERY: ${MOMO_LOCAL_QUERY:-false}
+      VNPAY_LOCAL_QUERY: ${VNPAY_LOCAL_QUERY:-false}
+      MOMO_PARTNER_CODE: ${MOMO_PARTNER_CODE:-}
+      MOMO_ACCESS_KEY: ${MOMO_ACCESS_KEY:-}
+      MOMO_SECRET_KEY: ${MOMO_SECRET_KEY:-}
+      VNPAY_TMN_CODE: ${VNPAY_TMN_CODE:-}
+      VNPAY_HASH_SECRET: ${VNPAY_HASH_SECRET:-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      RAG_EMBEDDING_URL: ${RAG_EMBEDDING_URL:-}
+      RAG_GENERATOR_URL: ${RAG_GENERATOR_URL:-}
+      GEMINI_SUPPORT_MODEL: ${GEMINI_SUPPORT_MODEL:-gemini-3.5-flash-lite}
     ports:
       - "127.0.0.1:${API_PORT:-3000}:3000"
     depends_on:
@@ -33,6 +45,37 @@ services:
       timeout: 3s
       retries: 10
       start_period: 5s
+    restart: unless-stopped
+
+  momo-query:
+    <<: *backend
+    profiles: [momo-local]
+    command: ["node", "apps/api/dist/sandbox-worker.js", "momo"]
+    environment:
+      <<: *database-url
+      APP_ORIGIN: ${APP_ORIGIN:-http://127.0.0.1:5173}
+      MOMO_LOCAL_QUERY: ${MOMO_LOCAL_QUERY:-false}
+      MOMO_PARTNER_CODE: ${MOMO_PARTNER_CODE:-}
+      MOMO_ACCESS_KEY: ${MOMO_ACCESS_KEY:-}
+      MOMO_SECRET_KEY: ${MOMO_SECRET_KEY:-}
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+
+  vnpay-query:
+    <<: *backend
+    profiles: [vnpay-local]
+    command: ["node", "apps/api/dist/sandbox-worker.js", "vnpay"]
+    environment:
+      <<: *database-url
+      APP_ORIGIN: ${APP_ORIGIN:-http://127.0.0.1:5173}
+      VNPAY_LOCAL_QUERY: ${VNPAY_LOCAL_QUERY:-false}
+      VNPAY_TMN_CODE: ${VNPAY_TMN_CODE:-}
+      VNPAY_HASH_SECRET: ${VNPAY_HASH_SECRET:-}
+    depends_on:
+      api:
+        condition: service_healthy
     restart: unless-stopped
 
   worker:

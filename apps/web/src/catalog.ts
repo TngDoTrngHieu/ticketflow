@@ -3,7 +3,8 @@ import { apiRequest } from './session';
 
 export type EventKind = 'Âm nhạc' | 'Hội thảo' | 'Nghệ thuật';
 
-type PublicEvent = Pick<components['schemas']['Event'], 'id' | 'title' | 'startsAt' | 'priceMinor' | 'currency'>;
+type PublicEvent = Pick<components['schemas']['Event'],
+  'id' | 'title' | 'startsAt' | 'salesClosedAt' | 'priceMinor' | 'currency' | 'description' | 'performers' | 'images'>;
 type EventPage = paths['/events']['get']['responses'][200]['content']['application/json'];
 export type SeatMap = paths['/events/{eventId}/seats']['get']['responses'][200]['content']['application/json'];
 
@@ -12,7 +13,7 @@ export type DisplayEvent = PublicEvent & {
   kind?: EventKind;
   location?: string;
   artwork: string;
-  description?: string;
+  gallery?: string[];
 };
 
 export type Seat = SeatMap['items'][number];
@@ -59,13 +60,18 @@ export function searchable(value: string) {
   return value.toLocaleLowerCase('vi').normalize('NFD').replace(/\p{Diacritic}/gu, '').replaceAll('đ', 'd');
 }
 
+function displayEvent(event: PublicEvent): DisplayEvent {
+  const gallery = event.images?.map(image => `/api/v1/events/${event.id}/images/${image.id}`) ?? [];
+  return { ...event, gallery, artwork: gallery[0] ?? '/event-art/hero.webp' };
+}
+
 export async function fetchEvents(cursor?: string, signal?: AbortSignal) {
   const params = new URLSearchParams({ limit: '24' });
   if (cursor) params.set('cursor', cursor);
   const page = await apiRequest<EventPage>(`/events?${params}`, { signal });
   return {
     ...page,
-    items: page.items.map(event => ({ ...event, artwork: '/event-art/hero.webp' })),
+    items: page.items.map(displayEvent),
   };
 }
 
@@ -73,5 +79,5 @@ export async function fetchEvent(id: string, signal: AbortSignal): Promise<Displ
   const preview = demoEvents.find(event => event.id === id);
   if (preview) return preview;
   const event = await apiRequest<PublicEvent>(`/events/${encodeURIComponent(id)}`, { signal });
-  return { ...event, artwork: '/event-art/hero.webp' };
+  return displayEvent(event);
 }

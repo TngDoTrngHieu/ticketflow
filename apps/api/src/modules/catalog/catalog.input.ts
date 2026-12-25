@@ -8,8 +8,11 @@ export const venueInput = z.strictObject({ name: label(160) });
 export const seatsInput = z.strictObject({
   items: z.array(z.strictObject({ section: label(40), rowLabel: label(24), seatNumber: label(24) })).min(1).max(100),
 });
-export const eventInput = z.strictObject({
-  venueId: uuidInput,
+export const promotionInput = z.strictObject({
+  description: z.string().trim().max(2000).refine(value => !value.includes('\0')),
+  performers: z.string().trim().max(1200).refine(value => !value.includes('\0')),
+});
+const eventDetails = promotionInput.partial().extend({
   title: label(200),
   saleStartsAt: timestamp,
   saleEndsAt: timestamp,
@@ -17,10 +20,17 @@ export const eventInput = z.strictObject({
   priceMinor: z.string().regex(/^[1-9][0-9]{0,18}$/)
     .pipe(z.string().refine(value => BigInt(value) <= 9_223_372_036_854_775_807n)),
   currency: z.literal('VND'),
-}).refine(input => input.saleStartsAt < input.saleEndsAt && input.saleEndsAt <= input.startsAt);
+});
+function orderedDates(input: { saleStartsAt: Date; saleEndsAt: Date; startsAt: Date }) {
+  return input.saleStartsAt < input.saleEndsAt && input.saleEndsAt <= input.startsAt;
+}
+export const eventInput = eventDetails.extend({ venueId: uuidInput }).refine(orderedDates);
+export const draftInput = eventDetails.refine(orderedDates);
 const cursorInput = z.strictObject({ startsAt: z.iso.datetime(), id: uuidInput });
+const pageLimit = z.string().regex(/^[1-9][0-9]{0,2}$/).transform(Number).pipe(z.number().max(100)).default(20);
+export const catalogPageInput = z.strictObject({ limit: pageLimit, cursor: uuidInput.optional() });
 const listInput = z.strictObject({
-  limit: z.string().regex(/^[1-9][0-9]{0,2}$/).transform(Number).pipe(z.number().max(100)).default(20),
+  limit: pageLimit,
   cursor: z.string().regex(/^[\w-]{1,180}$/).optional(),
 });
 
@@ -43,4 +53,6 @@ export function parseEventList(input: unknown) {
 }
 
 export type CreateEventInput = z.output<typeof eventInput>;
+export type DraftInput = z.output<typeof draftInput>;
+export type PromotionInput = z.output<typeof promotionInput>;
 export type CreateSeatsInput = z.output<typeof seatsInput>['items'];

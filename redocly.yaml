@@ -19,3 +19,7 @@ apis:
     root: ./packages/contracts/reservations.openapi.yaml
     x-openapi-ts:
       output: ./apps/web/src/generated/reservations.ts
+  support:
+    root: ./packages/contracts/support.openapi.yaml
+    x-openapi-ts:
+      output: ./apps/web/src/generated/support.ts

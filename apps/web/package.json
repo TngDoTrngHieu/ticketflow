@@ -11,6 +11,8 @@
     "@astryxdesign/core": "^0.7.17",
     "@astryxdesign/theme-neutral": "^0.7.17",
     "@stylexjs/stylex": "^0.19.2",
+    "jsqr": "1.4.0",
+    "qrcode.react": "4.2.0",
     "react": "^19.2.0",
     "react-dom": "^19.2.0"
   },

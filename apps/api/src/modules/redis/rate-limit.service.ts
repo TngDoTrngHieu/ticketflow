@@ -35,6 +35,14 @@ export class RateLimitService {
     return this.check([key('checkout', userId)], ['10000', '10']);
   }
 
+  get enabled() {
+    return this.redis.enabled;
+  }
+
+  supportChat(ip: string) {
+    return this.check([key('support-ip', ip), key('support', 'global')], ['60000', '8', '60']);
+  }
+
   private async check(keys: string[], limits: string[]) {
     if (!this.redis.enabled) return;
     let retryAfter: number;

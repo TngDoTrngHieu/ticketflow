@@ -7,6 +7,7 @@ const { PostgreSqlContainer } = require('@testcontainers/postgresql');
 const { Pool } = require('pg');
 const request = require('supertest');
 const { AppModule } = require('../../dist/app.module');
+const { CatalogService } = require('../../dist/modules/catalog/catalog.service');
 const { assertResponse } = require('../integration-support/contract.cjs');
 
 const api = '/api/v1';
@@ -39,6 +40,11 @@ beforeAll(async () => {
   const login = await http.post(`${api}/auth/login`).send(adminInput).expect(200);
   auth = `Bearer ${login.body.accessToken}`;
 }, 120_000);
+
+beforeEach(async () => {
+  // Keep the admin session but isolate each test's public catalog in the disposable database.
+  await pool.query('TRUNCATE venues CASCADE');
+});
 
 afterAll(async () => {
   try {
@@ -73,6 +79,50 @@ function createEvent(venueId, options = {}) {
 function publish(eventId) {
   return http.post(`${api}/admin/events/${eventId}/publish`).set('Authorization', auth);
 }
+
+test('RAG ranks published events beyond the first twelve and excludes draft context', async () => {
+  const catalog = app.get(CatalogService);
+  const { body: venue } = await createVenue();
+  await addSeats(venue.id, ['1', '2']).expect(201);
+  for (let i = 0; i < 12; i++) {
+    const { body } = await createEvent(venue.id, { title: `Show ${i}` }).expect(201);
+    await publish(body.id).expect(200);
+  }
+  const input = { title: 'Đêm Ánh Trăng', performers: 'Nguyễn Hồng', startsAt: '2031-05-01T12:00:00Z' };
+  const { body: draft } = await createEvent(venue.id, input).expect(201);
+  const { body: live } = await createEvent(venue.id, input).expect(201);
+  await publish(live.id).expect(200);
+  expect(await catalog.supportEvents([], [], true)).toHaveLength(4);
+  const events = await catalog.supportEvents([draft.id], ['dem', 'anh', 'trang'], false);
+  expect(events).toHaveLength(1);
+  expect(events[0]).toMatchObject({ title: input.title, availableSeats: 2, priceMinor: '180000' });
+  expect(events[0].startsAt).toBeInstanceOf(Date);
+  expect(await catalog.supportEvents([], ['nguyen', 'hong'], false)).toEqual(events);
+  expect(await catalog.supportEvents([draft.id], [], false)).toEqual([]);
+  expect(await catalog.supportEvents([], [], false, [draft.id])).toEqual([]);
+  expect(await catalog.supportEvents([], [], false, [live.id])).toEqual(events);
+  expect((await catalog.supportDocuments()).some(doc => doc.id === draft.id)).toBe(false);
+  expect(await catalog.supportEvents([live.id], [], false)).toEqual(events);
+  expect(await catalog.supportEvents([], ['unknown'], false)).toEqual([]);
+});
+
+test('admin removes unused seats and publish serializes with seat deletion', async () => {
+  const { body: venue } = await createVenue();
+  const { body: { items: [removed, racing, retained] } } = await addSeats(venue.id, ['1', '2', '3']).expect(201);
+  const path = seat => `${api}/admin/venues/${venue.id}/seats/${seat.id}`;
+  const remove = seat => http.delete(path(seat)).set('Authorization', auth);
+  await http.delete(path(removed)).expect(401);
+  await remove(removed).expect(204, '');
+  await remove(removed).expect(404);
+
+  const { body: event } = await createEvent(venue.id).expect(201);
+  const [deletion] = await Promise.all([remove(racing), publish(event.id).expect(200)]);
+  expect([204, 409]).toContain(deletion.status);
+  const { body: seatMap } = await http.get(`${api}/events/${event.id}/seats`).expect(200);
+  expect(seatMap.items.map(item => item.id)).toEqual(deletion.status === 204 ? [retained.id] : [racing.id, retained.id]);
+  const blocked = await remove(retained).expect(409).expect(({ body }) => expect(body.code).toBe('SEAT_IN_USE'));
+  await assertResponse('catalog.openapi.json', '/admin/venues/{venueId}/seats/{seatId}', 'delete', blocked);
+});
 
 test('drafts stay hidden and an empty inventory cannot publish', async () => {
   await http.get(`${api}/events`).expect(200, { items: [], nextCursor: null });
@@ -127,17 +177,58 @@ test('concurrent publishing writes one immutable snapshot without exposing reser
   await http.get(`${api}/events/${event.id}`).expect(200, results[0].body);
 });
 
+test('admin can reopen a venue, page its seats and events, and edit only drafts', async () => {
+  const { body: venue } = await createVenue();
+  await addSeats(venue.id, ['1', '2']).expect(201);
+  const get = path => http.get(`${api}${path}`).set('Authorization', auth);
+  const { body: venues } = await get('/admin/venues').expect(200);
+  expect(venues.items).toContainEqual({ ...venue, seatCount: 2 });
+  const seatPath = `/admin/venues/${venue.id}/seats`;
+  const seats = await get(`${seatPath}?limit=1`).expect(200);
+  await assertResponse('catalog.openapi.json', '/admin/venues/{venueId}/seats', 'get', seats);
+  expect(seats.body.items[0].seatNumber).toBe('1');
+  const next = await get(`${seatPath}?limit=1&cursor=${seats.body.nextCursor}`).expect(200);
+  expect(next.body.items[0].seatNumber).toBe('2');
+  expect(next.body.nextCursor).toBeNull();
+  await get(`${seatPath}?limit=101`).expect(400);
+
+  const { body: draft } = await createEvent(venue.id).expect(201);
+  const layout = await get(`/admin/venues/${venue.id}/events`).expect(200);
+  expect(layout.body.items).toEqual([draft]);
+  const { id, title, status, venueId, saleStartsAt, saleEndsAt, startsAt, priceMinor, currency } = draft;
+  const details = { saleStartsAt, saleEndsAt, startsAt, priceMinor, currency };
+  const update = fields => http.put(`${api}/admin/events/${id}`).set('Authorization', auth).send(fields);
+  await update({ ...details, title, venueId }).expect(400);
+  const edited = await update({ ...details, title: 'Revised concert', priceMinor: '210000' }).expect(200);
+  await assertResponse('catalog.openapi.json', '/admin/events/{eventId}', 'put', edited);
+  expect(edited.body).toMatchObject({ id, status, venueId, title: 'Revised concert', priceMinor: '210000' });
+  const race = await Promise.all([update({ ...details, title: 'Final concert' }), publish(id)]);
+  expect([200, 409]).toContain(race[0].status);
+  expect(race[1].status).toBe(200);
+  expect(race[1].body.title).toBe(race[0].status === 200 ? 'Final concert' : 'Revised concert');
+  await update({ ...details, title: 'Unpublished change' }).expect(409)
+    .expect(({ body }) => expect(body.code).toBe('EVENT_ALREADY_PUBLISHED'));
+  await http.get(`${api}/admin/venues/${venue.id}/events`).expect(401);
+  const buyer = { ...adminInput, email: 'catalog-management-buyer@example.test' };
+  await http.post(`${api}/auth/register`).send(buyer).expect(201);
+  const login = await http.post(`${api}/auth/login`).send(buyer).expect(200);
+  await http.put(`${api}/admin/events/${id}`).set('Authorization', `Bearer ${login.body.accessToken}`)
+    .send({ ...details, title }).expect(403);
+});
+
 test('keyset pagination is stable for events with the same start time', async () => {
   const { body: venue } = await createVenue();
   await addSeats(venue.id, ['1']).expect(201);
   const { body: event } = await createEvent(venue.id).expect(201);
   await publish(event.id).expect(200);
+  const { body: other } = await createEvent(venue.id).expect(201);
+  await publish(other.id).expect(200);
   const first = await http.get(`${api}/events`).query({ limit: 1 }).expect(200);
   const second = await http.get(`${api}/events`).query({ limit: 1, cursor: first.body.nextCursor }).expect(200);
   expect(first.body.items).toHaveLength(1);
   expect(second.body.items).toHaveLength(1);
   expect([first.body.items[0].id, second.body.items[0].id]).toEqual(
-    [first.body.items[0].id, second.body.items[0].id].sort(),
+    [event.id, other.id].sort(),
   );
   expect(first.body.items[0].id).not.toBe(second.body.items[0].id);
   expect(second.body.nextCursor).toBeNull();
@@ -152,6 +243,38 @@ test('a seat from another venue is rejected by the composite foreign keys', asyn
   const insert = 'INSERT INTO event_seats (event_id, seat_id, venue_id) VALUES ($1, $2, $3)';
   await expect(pool.query(insert, [event.id, otherSeat.id, venue.id])).rejects.toMatchObject({ code: '23503' });
   await expect(pool.query(insert, [event.id, otherSeat.id, otherVenue.id])).rejects.toMatchObject({ code: '23503' });
+});
+
+test('admin publishes performer introductions and updates them without changing published sale settings', async () => {
+  const { body: venue } = await createVenue();
+  await addSeats(venue.id, ['1']).expect(201);
+  const { body: event } = await createEvent(venue.id, {
+    description: 'Giới thiệu bản nháp', performers: 'Ca sĩ A · Khách mời của chương trình',
+  }).expect(201);
+  expect(event.performers).toContain('Ca sĩ A');
+  const moneyAndDates = { priceMinor: event.priceMinor, saleStartsAt: event.saleStartsAt,
+    saleEndsAt: event.saleEndsAt, startsAt: event.startsAt };
+  const path = `${api}/admin/events/${event.id}/promotion`;
+  await http.put(path).send({ description: '', performers: '' }).expect(401);
+  const buyerInput = { email: 'event-promotion-buyer@example.test', password: adminInput.password };
+  await http.post(`${api}/auth/register`).send(buyerInput).expect(201);
+  const buyer = await http.post(`${api}/auth/login`).send(buyerInput).expect(200);
+  await http.put(path).set('Authorization', `Bearer ${buyer.body.accessToken}`)
+    .send({ description: '', performers: '' }).expect(403);
+  await publish(event.id).expect(200);
+  await http.get(`${api}/events/${event.id}`).expect(200)
+    .expect(({ body }) => expect(body.performers).toBe(event.performers));
+  const promotion = { description: 'Đêm nhạc có phần trình diễn acoustic.',
+    performers: 'Ca sĩ A · Hát acoustic\nCa sĩ B · Khách mời' };
+  await http.put(path).set('Authorization', auth).send({ ...promotion, priceMinor: '1' }).expect(400);
+  await http.put(path).set('Authorization', auth).send({ ...promotion, performers: 'a'.repeat(1201) }).expect(400);
+  const saved = await http.put(path).set('Authorization', auth).send(promotion).expect(200);
+  await assertResponse('catalog.openapi.json', '/admin/events/{eventId}/promotion', 'put', saved);
+  await http.get(`${api}/events/${event.id}`).expect(200)
+    .expect(({ body }) => expect(body).toMatchObject({ ...moneyAndDates, ...promotion, status: 'PUBLISHED' }));
+  await http.put(path).set('Authorization', auth).send({ ...promotion, performers: '' }).expect(200);
+  await http.get(`${api}/events/${event.id}`).expect(200)
+    .expect(({ body }) => expect(body.performers).toBe(''));
 });
 
 test('publish rejects an inventory above the configured seat-map limit', async () => {

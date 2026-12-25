@@ -50,18 +50,19 @@ export class ReservationService {
           const previous = await claimRequest<Reservation>(client, scope, requestHash);
           if (previous) return previous.response;
 
-          const exists = await client.query("SELECT id FROM events WHERE id = $1 AND status = 'PUBLISHED'", [eventId]);
-          if (exists.rowCount === 0) throw missing();
           const { rows: seats } = await client.query<{ status: string }>(
             'SELECT status FROM event_seats WHERE event_id = $1 AND seat_id = ANY($2::uuid[]) ORDER BY seat_id FOR UPDATE',
             [eventId, seatIds],
           );
           if (seats.length !== seatIds.length) throw missing();
 
+          const event = await client.query("SELECT id FROM events WHERE id = $1 AND status = 'PUBLISHED' FOR SHARE", [eventId]);
+          if (event.rowCount === 0) throw missing();
           const { rows: [sale] } = await client.query<{
             sale_open: boolean; expires_at: Date; server_time: Date; price_minor: string; currency: 'VND';
           }>(`WITH tick AS MATERIALIZED (SELECT clock_timestamp() AS now)
-              SELECT tick.now AS server_time, tick.now >= sale_starts_at AND tick.now < sale_ends_at AS sale_open,
+              SELECT tick.now AS server_time,
+                     sales_closed_at IS NULL AND tick.now >= sale_starts_at AND tick.now < sale_ends_at AS sale_open,
                      LEAST(tick.now + INTERVAL '5 minutes', starts_at) AS expires_at, price_minor, currency
               FROM events CROSS JOIN tick WHERE id = $1`, [eventId]);
           if (!sale.sale_open) throw new ApiProblem(409, 'SALE_CLOSED', 'Ticket sales are closed');

@@ -8,17 +8,17 @@ export class ApiError extends Error {
   constructor(readonly code: string, readonly status: number) { super(code); }
 }
 
-export async function apiRequest<Result>(path: string, options?: RequestInit): Promise<Result> {
+export async function apiRequest<Result>(path: string, options?: RequestInit, read?: (response: Response) => Promise<Result>): Promise<Result> {
   const headers = new Headers(options?.headers);
-  headers.set('Accept', 'application/json');
-  if (options?.body) headers.set('Content-Type', 'application/json');
+  if (!headers.has('Accept')) headers.set('Accept', 'application/json');
+  if (typeof options?.body === 'string' && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json');
   const response = await fetch(`/api/v1${path}`, { ...options, headers });
   if (!response.ok) {
     const details = await response.json().catch(() => null) as { code?: string } | null;
     throw new ApiError(details?.code ?? `HTTP_${response.status}`, response.status);
   }
   if (response.status === 204) return undefined as Result;
-  return response.json() as Promise<Result>;
+  return read ? read(response) : response.json() as Promise<Result>;
 }
 
 let session: Session | null = null;
@@ -57,11 +57,11 @@ export function useSession() {
   return value;
 }
 
-export async function privateRequest<Result>(path: string, options?: RequestInit): Promise<Result> {
+export async function privateRequest<Result>(path: string, options?: RequestInit, read?: (response: Response) => Promise<Result>): Promise<Result> {
   const execute = (current: Session) => {
     const headers = new Headers(options?.headers);
     headers.set('Authorization', `Bearer ${current.accessToken}`);
-    return apiRequest<Result>(path, { ...options, headers });
+    return apiRequest<Result>(path, { ...options, headers }, read);
   };
   const current = session;
   if (!current) throw new ApiError('UNAUTHENTICATED', 401);

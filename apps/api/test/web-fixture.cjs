@@ -28,9 +28,11 @@ let app;
 let worker;
 let workerExit;
 let closing;
+const originalFetch = globalThis.fetch;
 
 function close() {
   closing ??= (async () => {
+    globalThis.fetch = originalFetch;
     if (worker && worker.exitCode === null) worker.kill();
     await workerExit;
     await Promise.allSettled([app?.close(), pool?.end()]);
@@ -52,10 +54,24 @@ async function run() {
     SIM_WEBHOOK_SECRET: 'ticketflow-test-only-duplicate-signing-secret',
     DEMO_PAYMENTS_ENABLED: 'true',
     SIM_WEBHOOK_URL: `${api}/api/v1/payments/webhooks/simulator`,
+    VNPAY_TMN_CODE: 'TFWEBNCB',
+    MOMO_PARTNER_CODE: 'TFWEBMOMO',
+    MOMO_ACCESS_KEY: 'browser-access',
+    MOMO_SECRET_KEY: 'browser-fixture-momo-key',
+    VNPAY_HASH_SECRET: 'ticketflow-browser-test-vnpay-key',
+    PAYMENT_SANDBOX_CALLBACK_ORIGIN: 'https://ticketflow-browser-fixture.example.test',
     RESERVATION_SWEEP_INTERVAL_MS: '250',
     AMQP_URL: rabbitUrl,
   });
   delete process.env.REDIS_URL;
+  // Intercept only the outbound create call. Checkout and IPN still go through Nest and PostgreSQL.
+  globalThis.fetch = async (url, options) => {
+    if (String(url) !== 'https://test-payment.momo.vn/v2/gateway/api/create') return originalFetch(url, options);
+    const { partnerCode, orderId, requestId, amount, redirectUrl } = JSON.parse(options.body);
+    const params = new URLSearchParams({ orderId, redirectUrl, amount: String(amount) });
+    return Response.json({ partnerCode, orderId, requestId, amount, responseTime: Date.now(),
+      message: 'OK', resultCode: 0, payUrl: `https://test-payment.momo.vn/v2/gateway/pay?${params}` });
+  };
   execSync('pnpm db:migrate:deploy', { cwd: root, stdio: 'inherit', timeout: 60_000 });
   pool = new Pool({ connectionString: process.env.DATABASE_URL });
   const hash = await hashPassword(password);
@@ -90,7 +106,12 @@ async function run() {
     return response.json();
   }
 
-  for (const [title, seats] of [['Booking Browser Fixture', 2], ['Race Browser Fixture', 1], ['Expiry Browser Fixture', 1]]) {
+  const fixtures = [
+    ['Booking Browser Fixture', 2], ['Race Browser Fixture', 1],
+    ['Expiry Browser Fixture', 1], ['VNPAY Browser Fixture', 1], ['Refund Browser Fixture', 1], ['Support Browser Fixture', 2],
+    ['Close Sales Browser Fixture', 2], ['MoMo Browser Fixture', 2],
+  ];
+  for (const [title, seats] of fixtures) {
     const venue = await create('/admin/venues', { name: title });
     await create(`/admin/venues/${venue.id}/seats`, {
       items: Array.from({ length: seats }, (_, index) => ({ section: 'Main', rowLabel: 'A', seatNumber: String(index + 1) })),

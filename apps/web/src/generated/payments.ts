@@ -4,6 +4,39 @@
  */
 
 export interface paths {
+    "/admin/sales-reports": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read sales figures for published events as an administrator. */
+        get: operations["listSalesReport"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/payment-methods": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["listPaymentMethods"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/reservations/{reservationId}/checkout": {
         parameters: {
             query?: never;
@@ -68,6 +101,39 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/payments/webhooks/momo": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["receiveMomoSandboxCallback"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/payments/webhooks/vnpay": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description VNPAY 2.1.0 IPN with signed vnp_ query parameters. This endpoint is separate from the browser return URL. */
+        get: operations["receiveVnpaySandboxCallback"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/bookings/{bookingId}": {
         parameters: {
             query?: never;
@@ -78,6 +144,85 @@ export interface paths {
         get: operations["readOwnBooking"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/events/{eventId}/check-ins": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Admit a ticket to the selected event as an administrator. */
+        post: operations["checkInTicket"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/events/{eventId}/tickets/{code}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                eventId: string;
+                code: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Refund a simulator ticket and release its seat. */
+        delete: operations["deleteTicket"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/events/{eventId}/tickets/{code}/refund": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                eventId: string;
+                code: string;
+            };
+            cookie?: never;
+        };
+        /** Read the original payment reference and amount for one ticket. */
+        get: operations["getTicketRefundInfo"];
+        put?: never;
+        /** Record an external refund already confirmed by the provider and release the seat. */
+        post: operations["confirmExternalTicketRefund"];
+        /** Resume admission if no external refund has been made. */
+        delete: operations["cancelExternalTicketRefund"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/events/{eventId}/tickets/{code}/refund/start": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                eventId: string;
+                code: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Pause admission while an administrator processes a refund through the provider. */
+        post: operations["startExternalTicketRefund"];
         delete?: never;
         options?: never;
         head?: never;
@@ -104,16 +249,49 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        SalesFigures: {
+            seatCapacity: number;
+            soldTickets: number;
+            checkedInTickets: number;
+            confirmedBookings: number;
+            /** @description Sum of confirmed payments in VND including simulator payments. */
+            revenueMinor: string;
+        };
+        SalesReport: {
+            summary: components["schemas"]["SalesFigures"] & {
+                events: number;
+            };
+            items: (components["schemas"]["SalesFigures"] & {
+                /** Format: uuid */
+                id: string;
+                title: string;
+                venueName: string;
+                /** Format: date-time */
+                startsAt: string;
+            })[];
+            /** Format: uuid */
+            nextCursor: string | null;
+        };
+        /** @enum {string} */
+        PaymentProvider: "simulator" | "momo" | "vnpay";
         Payment: {
             /** Format: uuid */
             id: string;
             /** Format: uuid */
             reservationId: string;
             /** @enum {string} */
-            status: "PENDING" | "FAILED" | "SUCCEEDED" | "REFUNDED";
+            status: "PENDING" | "FAILED" | "SUCCEEDED" | "REFUNDED" | "REFUND_PENDING";
             amountMinor: string;
             /** @enum {string} */
             currency: "VND";
+            /** @enum {string} */
+            provider?: "momo" | "vnpay";
+            reviewRequired?: boolean;
+            /**
+             * Format: uri
+             * @description Sandbox payment page when the hold can still be paid.
+             */
+            checkoutUrl?: string;
         };
         SimulatorCallback: {
             /** Format: uuid */
@@ -136,6 +314,14 @@ export interface components {
             reservationId: string;
             /** Format: date-time */
             createdAt: string;
+            event: {
+                title: string;
+                /** Format: date-time */
+                startsAt: string;
+                venueName: string;
+                /** Format: uuid */
+                coverImageId: string | null;
+            };
             tickets: {
                 /** Format: uuid */
                 id: string;
@@ -143,6 +329,14 @@ export interface components {
                 seatId: string;
                 /** Format: uuid */
                 code: string;
+                section: string;
+                rowLabel: string;
+                seatNumber: string;
+                /** Format: date-time */
+                checkedInAt: string | null;
+                /** Format: date-time */
+                revokedAt: string | null;
+                refundPending: boolean;
             }[];
         };
         Problem: {
@@ -191,6 +385,60 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    listSalesReport: {
+        parameters: {
+            query?: {
+                /** @description Case-insensitive substring of an event title or venue name. */
+                search?: string;
+                limit?: number;
+                /** @description Cursor from the previous page using the same filter. */
+                cursor?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Totals across all matching events and one page ordered by event date descending. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SalesReport"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    listPaymentMethods: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Payment methods configured for this environment. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        items: components["schemas"]["PaymentProvider"][];
+                    };
+                };
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+        };
+    };
     checkoutReservation: {
         parameters: {
             query?: never;
@@ -204,7 +452,9 @@ export interface operations {
         };
         requestBody?: {
             content: {
-                "application/json": Record<string, never>;
+                "application/json": {
+                    provider?: components["schemas"]["PaymentProvider"];
+                };
             };
         };
         responses: {
@@ -213,7 +463,7 @@ export interface operations {
             401: components["responses"]["Problem"];
             403: components["responses"]["Problem"];
             404: components["responses"]["Problem"];
-            /** @description HOLD_EXPIRED, RESERVATION_FINALIZED, PAYMENT_FAILED or IDEMPOTENCY_KEY_REUSED. */
+            /** @description HOLD_EXPIRED, RESERVATION_FINALIZED, PAYMENT_FAILED, PAYMENT_PROVIDER_LOCKED or IDEMPOTENCY_KEY_REUSED. */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -327,6 +577,76 @@ export interface operations {
             503: components["responses"]["Problem"];
         };
     };
+    receiveMomoSandboxCallback: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    partnerCode: string;
+                    /** Format: uuid */
+                    orderId: string;
+                    /** Format: uuid */
+                    requestId: string;
+                    /** Format: int64 */
+                    amount: number;
+                    extraData: string;
+                    message: string;
+                    orderInfo: string;
+                    orderType: string;
+                    payType: string;
+                    /** Format: int64 */
+                    responseTime: number;
+                    resultCode: number;
+                    /** Format: int64 */
+                    transId: number;
+                    signature: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Notification acknowledged. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    receiveVnpaySandboxCallback: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description VNPAY processing acknowledgement. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        RspCode: "00" | "01" | "04" | "97" | "99";
+                        Message: string;
+                    };
+                };
+            };
+        };
+    };
     readOwnBooking: {
         parameters: {
             query?: never;
@@ -351,6 +671,197 @@ export interface operations {
             401: components["responses"]["Problem"];
             403: components["responses"]["Problem"];
             404: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    checkInTicket: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                eventId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** Format: uuid */
+                    code: string;
+                };
+            };
+        };
+        responses: {
+            /** @description First admission or the original admission on a repeat scan. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        status: "CHECKED_IN" | "ALREADY_CHECKED_IN";
+                        /** Format: date-time */
+                        checkedInAt: string;
+                        section: string;
+                        rowLabel: string;
+                        seatNumber: string;
+                    };
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    deleteTicket: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                eventId: string;
+                code: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Ticket refunded and seat released */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    getTicketRefundInfo: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                eventId: string;
+                code: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Ticket refund details. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        provider: components["schemas"]["PaymentProvider"];
+                        providerRef: string;
+                        amountMinor: string;
+                        refundPending: boolean;
+                    };
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    confirmExternalTicketRefund: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                eventId: string;
+                code: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    reference: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Refund recorded and seat released */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    cancelExternalTicketRefund: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                eventId: string;
+                code: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Pending external refund cancelled. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    startExternalTicketRefund: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                eventId: string;
+                code: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Ticket marked as pending refund. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
             503: components["responses"]["Problem"];
         };
     };

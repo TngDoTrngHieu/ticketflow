@@ -143,6 +143,61 @@ Chủ lượt giữ gửi `POST /api/v1/reservations/{reservationId}/cancel` đ�
 
 Gửi `POST /api/v1/reservations/{reservationId}/checkout` với header `Idempotency-Key` và body rỗng. Mỗi lượt giữ có một payment. Dùng `GET /api/v1/payments/{paymentId}` để đọc trạng thái mới nhất.
 
+### RAG cục bộ cho Chat hỗ trợ
+
+Trên Windows với Docker Desktop, từ thư mục gốc đã cấu hình `.env` cho TicketFlow, chạy:
+
+```powershell
+./infra/prepare-rag.ps1
+docker compose -f compose.yaml -f compose.rag-api.yaml up -d --build api web
+```
+
+Script tải và kiểm tra SHA-256 của hai model Qwen3 (khoảng 2 GB) ở thư mục bên cạnh repo và khởi động llama.cpp trên CPU. Nếu chạy API trực tiếp trên máy host, đặt `RAG_EMBEDDING_URL=http://127.0.0.1:18401` và `RAG_GENERATOR_URL=http://127.0.0.1:18402` cùng URL PostgreSQL và Redis của môi trường đó. Với Compose, file bổ sung kết nối API với mạng model trực tiếp.
+
+Mở **Chat hỗ trợ → AI cục bộ**. Thử “Đến cửa tôi phải trình gì cho nhân viên?” và “Tôi có thể đặt năm chỗ ngồi cùng lúc không?”. Mở nguồn để kiểm tra. Khi không dùng nữa, dừng mô hình bằng `docker compose -f compose.rag.yaml stop`. Xem [thiết kế](docs/adr/0008-local-rag.md) và [đánh giá thật](docs/benchmarks/rag-local/README.md).
+
+### Tra cứu nguồn và Gemini trong bot hỗ trợ
+
+Trong **Chat hỗ trợ**, **Tra cứu nhanh** là mặc định. Khi API có `REDIS_URL` và PostgreSQL như trong Compose, chọn **Tra cứu nguồn** để tra cứu ngay trên TicketFlow, không cần khóa Gemini. Thử hỏi “Cách hoàn tiền?”, “Sự kiện sắp tới” hoặc nhập tên nghệ sĩ không dấu. Bấm **Xem nguồn tra cứu** dưới câu trả lời để đối chiếu hướng dẫn hoặc thông tin sự kiện.
+
+**Gemini** dùng cùng bước truy xuất rồi tổng hợp câu trả lời từ tối đa hai hướng dẫn tiếng Việt và bốn sự kiện đã công bố. Nguồn hiển thị do backend lập. Khi không có nguồn phù hợp, hệ thống hỏi lại trước khi gọi Google. Tìm kiếm và xếp hạng theo từ khóa, có thể bỏ sót từ đồng nghĩa. Xem [ADR 0007](docs/adr/0007-support-rag.md).
+
+Để thêm hướng dẫn, chỉnh các đoạn `title`, `phrases`, `detail` trong `apps/api/src/modules/support/retrieval.ts`, bổ sung test ở `apps/api/test/support-chat.test.cjs` và build lại API. Dữ liệu sự kiện lấy trực tiếp từ PostgreSQL ở mỗi lượt hỏi.
+
+Đặt `GEMINI_API_KEY` trong tệp `.env` cục bộ của Docker Compose và chạy lại dịch vụ API. Backend cũng đọc được Docker secret tại `/run/secrets/ticketflow_gemini_api_key`. `GEMINI_SUPPORT_MODEL` mặc định là `gemini-3.5-flash-lite`. Chế độ Gemini dùng Redis để giới hạn lượt hỏi. Khi thiếu cấu hình hoặc API Gemini gián đoạn, khách vẫn dùng được **Tra cứu nhanh**. Khi khách bật **Gemini**, TicketFlow gửi câu hỏi, tối đa bốn lượt gần nhất trong chế độ Gemini và dữ liệu sự kiện công khai tới Google.
+
+### MoMo và NCB trên sandbox
+
+**VNPAY NCB trên máy cá nhân.** Dùng mã website sandbox đã được VNPAY duyệt và khóa tương ứng trong `VNPAY_TMN_CODE`, `VNPAY_HASH_SECRET`. Đặt `APP_ORIGIN` trùng địa chỉ web loopback, `VNPAY_LOCAL_QUERY=true`, `DEMO_PAYMENTS_ENABLED=false`. Chạy `docker compose --profile vnpay-local up -d --build`. Khi dùng cả MoMo, bật thêm `MOMO_LOCAL_QUERY=true` và dùng cả hai profile qua `docker compose --profile momo-local --profile vnpay-local up -d --build`.
+
+Chọn **NCB qua VNPAY sandbox** sau khi giữ ghế. Worker `vnpay-query` tra cứu qua [QueryDr](https://sandbox.vnpayment.vn/apis/docs/truy-van-hoan-tien/querydr%26refund.html) trong giờ đầu, nghỉ 15 giây giữa các lượt. Để trống `PAYMENT_SANDBOX_CALLBACK_ORIGIN` nếu chỉ dùng tra cứu cục bộ. Khi dùng IPN công khai, cấu hình HTTPS như hướng dẫn bên dưới. Nếu thấy “The terminal (website) not approved”, kiểm tra trạng thái mã website trên tài khoản sandbox trước khi bật lại.
+
+**Gọi trực tiếp MoMo Sandbox trên máy cá nhân.** Trong `.env` cục bộ, đặt `APP_ORIGIN` đúng địa chỉ web dùng `127.0.0.1` hoặc `localhost`, điền ba khóa MoMo Sandbox, đặt `DEMO_PAYMENTS_ENABLED=false` và `MOMO_LOCAL_QUERY=true`. Để trống `PAYMENT_SANDBOX_CALLBACK_ORIGIN` khi không có HTTPS công khai. Khởi chạy `docker compose --profile momo-local up -d --build` trên bộ Docker Compose của dự án. Kiểm tra `docker compose --profile momo-local ps` để chắc chắn `momo-query` đang chạy.
+
+Người mua chọn ghế, bấm **Giữ ghế** rồi **Thanh toán bằng MoMo** và quét QR bằng [MoMo Test](https://developers.momo.vn/v3/docs/payment/onboarding/test-instructions/). Nếu lượt giữ đã chọn phương thức cũ, hãy hủy và giữ lại ghế. API gọi [captureWallet](https://developers.momo.vn/v3/docs/payment/api/wallet/onetime/) và chuyển trình duyệt đến trang của MoMo. Tiến trình riêng gọi [API tra cứu](https://developers.momo.vn/v3/docs/payment/api/payment-api/query/) cho đơn chờ trong một giờ đầu. Nếu tiến trình dừng quá lâu, kiểm tra giao dịch trên sandbox và đối soát thủ công. Hoàn tất trước hạn giữ ghế để được phát vé.
+
+Chạy `pnpm test:web` với Docker để kiểm tra cả hai luồng trên máy cá nhân. Playwright dùng trang thanh toán giả lập và khóa thử. NestJS và PostgreSQL xử lý đơn thật trong cơ sở dữ liệu tạm. Bài kiểm thử xác nhận trang quay lại chỉ giữ tham số `event`, vé chỉ xuất hiện sau IPN hợp lệ và hai IPN MoMo đồng thời không phát thêm vé. Để kiểm tra với cổng sandbox bên ngoài, cấu hình như sau.
+
+- Đặt `PAYMENT_SANDBOX_CALLBACK_ORIGIN` thành origin HTTPS có thể nhận callback từ bên ngoài. Chuyển tiếp hai endpoint IPN đến API. Giữ `APP_ORIGIN` là origin web mà trình duyệt người mua có thể mở sau thanh toán.
+- Điền `MOMO_PARTNER_CODE`, `MOMO_ACCESS_KEY` và `MOMO_SECRET_KEY` của một merchant MoMo Sandbox. Chuyển tiếp `POST /api/v1/payments/webhooks/momo` từ origin HTTPS đến API. Callback hợp lệ được trả `204`; việc MoMo gửi lại cùng callback chỉ phát vé một lần. Dùng ứng dụng và tài khoản MoMo Test.
+- Điền `VNPAY_TMN_CODE` và `VNPAY_HASH_SECRET` của một merchant VNPAY Sandbox. Đăng ký IPN `GET /api/v1/payments/webhooks/vnpay` tại merchant. Checkout chọn ngân hàng `NCB` và dùng [thẻ test do VNPAY công bố](https://sandbox.vnpayment.vn/apis/docs/gioi-thieu/).
+- TicketFlow tự tạo `vnp_ReturnUrl` từ `APP_ORIGIN` và mã sự kiện, rồi hiển thị trạng thái do API xác nhận. URL IPN đăng ký với VNPAY cần ghép `PAYMENT_SANDBOX_CALLBACK_ORIGIN` với `/api/v1/payments/webhooks/vnpay` để VNPAY có thể gọi từ máy chủ của họ. Nếu cổng sandbox báo website chưa được phê duyệt, kiểm tra trạng thái website trong tài khoản merchant trước khi bật VNPAY cho người mua.
+- Chạy `pnpm db:migrate:deploy` trước khi cập nhật API. Giữ ghế bằng tài khoản buyer rồi chọn phương thức đã cấu hình. Backend xác nhận qua IPN hợp lệ hoặc tra cứu trực tiếp cổng thanh toán khi bật chế độ cục bộ. Giao dịch sandbox thành công sau khi ghế hết hạn được đánh dấu đối soát thủ công.
+
+Mã tích hợp test được cấp qua [MoMo for Business](https://developers.momo.vn/v3/vi/docs/payment/onboarding/merchant-profile/) và [đăng ký merchant VNPAY Sandbox](https://sandbox.vnpayment.vn/devreg). Với kết nối trực tiếp NCB, đăng ký ứng dụng và yêu cầu NCB cấp quyền cho sản phẩm thanh toán dành cho merchant. Cần tài liệu API khởi tạo, xác thực thông báo giao dịch và bộ dữ liệu kiểm thử do NCB cấp. [Hướng dẫn NCB Developer](https://develop.ncb-bank.vn/vi/bat-dau)
+
+### Vé QR và check-in
+
+Sau khi đặt vé thành công, người mua mở **Vé của tôi → Hiện mã QR**. Admin chọn địa điểm trong **Quản trị**, mở **Sự kiện**, rồi bấm **Check-in** cạnh sự kiện đã công bố. Có thể quét bằng camera, chọn ảnh mã QR hoặc nhập mã vé. Camera cần HTTPS hoặc truy cập qua loopback và quyền camera của trình duyệt. Một vé chỉ ghi nhận một lần vào cửa cho đúng sự kiện.
+
+### Giới thiệu sự kiện
+
+Trong **Quản trị**, điền mô tả khi tạo hoặc sửa bản nháp. Sau khi lưu bản nháp, bấm **Chọn ảnh sự kiện** để tải tối đa năm ảnh JPEG, PNG hoặc WebP, mỗi ảnh tối đa 2 MiB. Ảnh đầu tiên làm ảnh bìa. Khi công bố, trang chủ hiển thị ảnh bìa cùng mô tả và trang chi tiết cho phép xem cả thư viện ảnh.
+
+### Báo cáo bán vé
+
+Mở **Quản trị → Báo cáo bán vé** để xem số vé đã bán, sức chứa, tỷ lệ lấp đầy, số vé đã check-in và doanh thu theo sự kiện. Có thể lọc theo tên sự kiện hoặc địa điểm. Tổng hợp áp dụng cho toàn bộ kết quả tìm kiếm. Doanh thu là tổng thanh toán của đơn đã xác nhận, bao gồm đơn giả lập.
+
 Endpoint `POST /api/v1/demo/payments/{paymentId}/result` cần `DEMO_PAYMENTS_ENABLED=true`. Gửi `{"result":"SUCCEEDED","delaySeconds":0}` hoặc `FAILED`. Cấu hình cùng `SIM_WEBHOOK_SECRET` dài ít nhất 32 ký tự trên API và worker. Worker giữ nguyên event ID và raw body khi retry, ký HMAC-SHA256 dạng hex trên `timestamp + "." + rawBody`. Khi chạy Compose, callback mặc định trỏ đến API nội bộ. Khi chạy API và worker ngoài Compose, đặt `SIM_WEBHOOK_URL=http://127.0.0.1:3000/api/v1/payments/webhooks/simulator`.
 
 Sau callback thành công trong hạn, đọc `GET /api/v1/me/bookings` hoặc `GET /api/v1/bookings/{bookingId}` để lấy vé. Nếu hold đã hết hạn hoặc bị hủy, payment thành `REFUNDED` và hệ thống ghi một bản hoàn tiền giả lập. Worker tiếp tục gửi kết quả chưa được nhận và cảnh báo khi payment chờ hơn 10 phút mà simulator chưa có kết quả.

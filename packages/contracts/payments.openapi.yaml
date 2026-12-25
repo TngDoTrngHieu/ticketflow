@@ -7,6 +7,41 @@ servers:
 security:
   - bearerAccess: []
 paths:
+  /admin/sales-reports:
+    get:
+      operationId: listSalesReport
+      summary: Read sales figures for published events as an administrator.
+      parameters:
+        - { name: search, in: query, schema: { type: string, maxLength: 100 }, description: Case-insensitive substring of an event title or venue name. }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 20 } }
+        - { name: cursor, in: query, schema: { type: string, format: uuid }, description: Cursor from the previous page using the same filter. }
+      responses:
+        '200':
+          description: Totals across all matching events and one page ordered by event date descending.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SalesReport' }
+        '400': { $ref: '#/components/responses/Problem' }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '503': { $ref: '#/components/responses/Problem' }
+  /payment-methods:
+    get:
+      operationId: listPaymentMethods
+      responses:
+        '200':
+          description: Payment methods configured for this environment.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/PaymentProvider' }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
   /reservations/{reservationId}/checkout:
     post:
       operationId: checkoutReservation
@@ -19,7 +54,11 @@ paths:
       requestBody:
         content:
           application/json:
-            schema: { type: object, additionalProperties: false }
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                provider: { $ref: '#/components/schemas/PaymentProvider' }
       responses:
         '200': { $ref: '#/components/responses/Payment' }
         '400': { $ref: '#/components/responses/Problem' }
@@ -27,7 +66,7 @@ paths:
         '403': { $ref: '#/components/responses/Problem' }
         '404': { $ref: '#/components/responses/Problem' }
         '409':
-          description: HOLD_EXPIRED, RESERVATION_FINALIZED, PAYMENT_FAILED or IDEMPOTENCY_KEY_REUSED.
+          description: HOLD_EXPIRED, RESERVATION_FINALIZED, PAYMENT_FAILED, PAYMENT_PROVIDER_LOCKED or IDEMPOTENCY_KEY_REUSED.
           content:
             application/problem+json:
               schema: { $ref: './reservations.openapi.yaml#/components/schemas/Problem' }
@@ -107,6 +146,55 @@ paths:
         '401': { $ref: '#/components/responses/Problem' }
         '409': { $ref: '#/components/responses/Problem' }
         '503': { $ref: '#/components/responses/Problem' }
+  /payments/webhooks/momo:
+    post:
+      operationId: receiveMomoSandboxCallback
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              description: MoMo captureWallet IPN payload with HMAC-SHA256 signature.
+              required: [partnerCode, orderId, requestId, amount, extraData, message, orderInfo, orderType, payType, responseTime, resultCode, transId, signature]
+              properties:
+                partnerCode: { type: string }
+                orderId: { type: string, format: uuid }
+                requestId: { type: string, format: uuid }
+                amount: { type: integer, format: int64, minimum: 0 }
+                extraData: { type: string }
+                message: { type: string }
+                orderInfo: { type: string }
+                orderType: { type: string }
+                payType: { type: string }
+                responseTime: { type: integer, format: int64, minimum: 0 }
+                resultCode: { type: integer, minimum: 0 }
+                transId: { type: integer, format: int64, minimum: 0 }
+                signature: { type: string, pattern: '^[a-fA-F0-9]{64}$' }
+      responses:
+        '204': { description: Notification acknowledged. }
+        '400': { $ref: '#/components/responses/Problem' }
+        '401': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '409': { $ref: '#/components/responses/Problem' }
+        '503': { $ref: '#/components/responses/Problem' }
+  /payments/webhooks/vnpay:
+    get:
+      operationId: receiveVnpaySandboxCallback
+      security: []
+      description: VNPAY 2.1.0 IPN with signed vnp_ query parameters. This endpoint is separate from the browser return URL.
+      responses:
+        '200':
+          description: VNPAY processing acknowledgement.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [RspCode, Message]
+                properties:
+                  RspCode: { type: string, enum: ['00', '01', '04', '97', '99'] }
+                  Message: { type: string }
   /bookings/{bookingId}:
     get:
       operationId: readOwnBooking
@@ -122,6 +210,130 @@ paths:
         '401': { $ref: '#/components/responses/Problem' }
         '403': { $ref: '#/components/responses/Problem' }
         '404': { $ref: '#/components/responses/Problem' }
+        '503': { $ref: '#/components/responses/Problem' }
+  /admin/events/{eventId}/check-ins:
+    post:
+      operationId: checkInTicket
+      summary: Admit a ticket to the selected event as an administrator.
+      parameters:
+        - { name: eventId, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [code]
+              properties:
+                code: { type: string, format: uuid }
+      responses:
+        '200':
+          description: First admission or the original admission on a repeat scan.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, checkedInAt, section, rowLabel, seatNumber]
+                properties:
+                  status: { type: string, enum: [CHECKED_IN, ALREADY_CHECKED_IN] }
+                  checkedInAt: { type: string, format: date-time }
+                  section: { type: string }
+                  rowLabel: { type: string }
+                  seatNumber: { type: string }
+        '400': { $ref: '#/components/responses/Problem' }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '503': { $ref: '#/components/responses/Problem' }
+        '409': { $ref: '#/components/responses/Problem' }
+  /admin/events/{eventId}/tickets/{code}:
+    parameters:
+      - { name: eventId, in: path, required: true, schema: { type: string, format: uuid } }
+      - { name: code, in: path, required: true, schema: { type: string, format: uuid } }
+    delete:
+      operationId: deleteTicket
+      summary: Refund a simulator ticket and release its seat.
+      responses:
+        '204': { description: Ticket refunded and seat released, or ticket already refunded. }
+        '400': { $ref: '#/components/responses/Problem' }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '409': { $ref: '#/components/responses/Problem' }
+        '503': { $ref: '#/components/responses/Problem' }
+  /admin/events/{eventId}/tickets/{code}/refund:
+    parameters:
+      - { name: eventId, in: path, required: true, schema: { type: string, format: uuid } }
+      - { name: code, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      operationId: getTicketRefundInfo
+      summary: Read the original payment reference and amount for one ticket.
+      responses:
+        '200':
+          description: Ticket refund details.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [provider, providerRef, amountMinor, refundPending]
+                properties:
+                  provider: { $ref: '#/components/schemas/PaymentProvider' }
+                  providerRef: { type: string }
+                  amountMinor: { type: string, pattern: '^[1-9][0-9]*$' }
+                  refundPending: { type: boolean }
+        '400': { $ref: '#/components/responses/Problem' }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '409': { $ref: '#/components/responses/Problem' }
+        '503': { $ref: '#/components/responses/Problem' }
+    post:
+      operationId: confirmExternalTicketRefund
+      summary: Record an external refund already confirmed by the provider and release the seat.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [reference]
+              properties:
+                reference: { type: string, pattern: '^[A-Za-z0-9._-]{1,100}$' }
+      responses:
+        '204': { description: Refund recorded and seat released, or ticket already refunded. }
+        '400': { $ref: '#/components/responses/Problem' }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '409': { $ref: '#/components/responses/Problem' }
+        '503': { $ref: '#/components/responses/Problem' }
+    delete:
+      operationId: cancelExternalTicketRefund
+      summary: Resume admission if no external refund has been made.
+      responses:
+        '204': { description: Pending external refund cancelled. }
+        '400': { $ref: '#/components/responses/Problem' }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '409': { $ref: '#/components/responses/Problem' }
+        '503': { $ref: '#/components/responses/Problem' }
+  /admin/events/{eventId}/tickets/{code}/refund/start:
+    parameters:
+      - { name: eventId, in: path, required: true, schema: { type: string, format: uuid } }
+      - { name: code, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      operationId: startExternalTicketRefund
+      summary: Pause admission while an administrator processes a refund through the provider.
+      responses:
+        '204': { description: Ticket marked as pending refund. }
+        '400': { $ref: '#/components/responses/Problem' }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '409': { $ref: '#/components/responses/Problem' }
         '503': { $ref: '#/components/responses/Problem' }
   /me/bookings:
     get:
@@ -148,15 +360,54 @@ components:
   securitySchemes:
     bearerAccess: { type: http, scheme: bearer, bearerFormat: JWT }
   schemas:
+    SalesFigures:
+      type: object
+      required: [seatCapacity, soldTickets, checkedInTickets, confirmedBookings, revenueMinor]
+      properties:
+        seatCapacity: { type: integer, minimum: 0 }
+        soldTickets: { type: integer, minimum: 0 }
+        checkedInTickets: { type: integer, minimum: 0 }
+        confirmedBookings: { type: integer, minimum: 0 }
+        revenueMinor: { type: string, pattern: '^[0-9]+$', description: Sum of confirmed payments in VND including simulator payments. }
+    SalesReport:
+      type: object
+      required: [summary, items, nextCursor]
+      properties:
+        summary:
+          allOf:
+            - $ref: '#/components/schemas/SalesFigures'
+            - type: object
+              required: [events]
+              properties:
+                events: { type: integer, minimum: 0 }
+        items:
+          type: array
+          items:
+            allOf:
+              - $ref: '#/components/schemas/SalesFigures'
+              - type: object
+                required: [id, title, venueName, startsAt]
+                properties:
+                  id: { type: string, format: uuid }
+                  title: { type: string }
+                  venueName: { type: string }
+                  startsAt: { type: string, format: date-time }
+        nextCursor: { type: string, format: uuid, nullable: true }
+    PaymentProvider:
+      type: string
+      enum: [simulator, momo, vnpay]
     Payment:
       type: object
       required: [id, reservationId, status, amountMinor, currency]
       properties:
         id: { type: string, format: uuid }
         reservationId: { type: string, format: uuid }
-        status: { type: string, enum: [PENDING, FAILED, SUCCEEDED, REFUNDED] }
+        status: { type: string, enum: [PENDING, FAILED, SUCCEEDED, REFUNDED, REFUND_PENDING] }
         amountMinor: { type: string, pattern: '^[0-9]+$' }
         currency: { type: string, enum: [VND] }
+        provider: { type: string, enum: [momo, vnpay] }
+        reviewRequired: { type: boolean }
+        checkoutUrl: { type: string, format: uri, description: Sandbox payment page when the hold can still be paid. }
     SimulatorCallback:
       type: object
       required: [eventId, providerRef, status, amountMinor, currency, occurredAt]
@@ -170,21 +421,35 @@ components:
         occurredAt: { type: string, format: date-time }
     Booking:
       type: object
-      required: [id, eventId, reservationId, createdAt, tickets]
+      required: [id, eventId, reservationId, createdAt, event, tickets]
       properties:
         id: { type: string, format: uuid }
         eventId: { type: string, format: uuid }
         reservationId: { type: string, format: uuid }
         createdAt: { type: string, format: date-time }
+        event:
+          type: object
+          required: [title, startsAt, venueName, coverImageId]
+          properties:
+            title: { type: string }
+            startsAt: { type: string, format: date-time }
+            venueName: { type: string }
+            coverImageId: { type: string, format: uuid, nullable: true }
         tickets:
           type: array
           items:
             type: object
-            required: [id, seatId, code]
+            required: [id, seatId, code, section, rowLabel, seatNumber, checkedInAt, revokedAt, refundPending]
             properties:
               id: { type: string, format: uuid }
               seatId: { type: string, format: uuid }
               code: { type: string, format: uuid }
+              section: { type: string }
+              rowLabel: { type: string }
+              seatNumber: { type: string }
+              checkedInAt: { type: string, format: date-time, nullable: true }
+              revokedAt: { type: string, format: date-time, nullable: true }
+              refundPending: { type: boolean }
   responses:
     Payment:
       description: Payment for the caller's reservation.

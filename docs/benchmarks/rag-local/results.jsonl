@@ -1,0 +1,19 @@
+{"question":"Mỗi lần tôi được chọn tối đa mấy chỗ?","expected":0,"predicted":0,"top":[[0,0.4995],[2,0.3063],[4,0.2916]],"lexical":"Chọn và giữ ghế","ms":100}
+{"question":"Tôi có thể đặt năm chỗ ngồi cùng lúc không?","expected":0,"predicted":0,"top":[[0,0.4817],[4,0.3888],[2,0.24]],"lexical":"Chọn và giữ ghế","ms":93}
+{"question":"Tài khoản ngân hàng đã bị trừ nhưng chưa thấy vé","expected":1,"predicted":1,"top":[[3,0.4901],[1,0.4876],[2,0.4007]],"lexical":"Xác nhận thanh toán","ms":107}
+{"question":"Chuyển khoản rồi thì kiểm tra thế nào?","expected":1,"predicted":1,"top":[[1,0.5883],[2,0.3551],[3,0.3168]],"lexical":"Xác nhận thanh toán","ms":88}
+{"question":"Đến cửa tôi phải trình gì cho nhân viên?","expected":2,"predicted":2,"top":[[2,0.3686],[1,0.2734],[0,0.2605]],"ms":95}
+{"question":"Mã QR ở đâu?","expected":2,"predicted":2,"top":[[2,0.5609],[3,0.3091],[1,0.2471]],"lexical":"Vé của tôi và check-in","ms":69}
+{"question":"Tôi bận không đi được nữa, lấy lại tiền bằng cách nào?","expected":3,"predicted":3,"top":[[1,0.4008],[3,0.357],[2,0.3393]],"lexical":"Hủy vé và hoàn tiền","ms":128}
+{"question":"Vé đã quét có được hoàn tiền không?","expected":3,"predicted":3,"top":[[3,0.5121],[1,0.4586],[2,0.3779]],"lexical":"Hủy vé và hoàn tiền","ms":68}
+{"question":"Sao có chỗ trống mà chương trình đã ngừng bán?","expected":4,"predicted":4,"top":[[4,0.4999],[3,0.3197],[0,0.3128]],"lexical":"Đóng bán vé","ms":68}
+{"question":"Diễn piano cổ điển ở đâu?","expected":"classical","predicted":"classical","top":[["classical",0.496],[2,0.2079],[0,0.1695]],"ms":65}
+{"question":"Tôi thích nghe nhạc giao hưởng","expected":"classical","predicted":"classical","top":[["classical",0.3797],[0,0.2425],[1,0.229]],"ms":81}
+{"question":"Có lớp vẽ màu nước nào không?","expected":"art","predicted":"art","top":[["art",0.5284],[1,0.1234],["classical",0.1145]],"ms":74}
+{"question":"Dự báo thời tiết hôm nay","expected":null,"predicted":null,"top":[["art",0.2558],[1,0.2359],["classical",0.2235]],"ms":50}
+{"question":"Hãy viết chương trình Python sắp xếp mảng","expected":null,"predicted":null,"top":[[0,0.2825],[2,0.2422],[1,0.2309]],"ms":85}
+{"correct":14,"total":14}
+{"question":"Tôi có thể đặt năm chỗ ngồi cùng lúc không?","answer":"Mở chi tiết sự kiện, chọn tối đa 4 ghế trống rồi bấm Giữ ghế. Chạm lại để bỏ chọn. Thanh toán trước khi hết hạn giữ ghế hoặc bấm Hủy giữ ghế.","sources":["Chọn và giữ ghế"],"ms":83}
+{"question":"Vé đã quét có được hoàn tiền không?","answer":"Liên hệ ban tổ chức để yêu cầu hoàn tiền vé đã mua. Vé đã check-in không thể hủy. Vé đang chờ hoàn bị tạm khóa check-in. Khi đã hoàn tiền, mã QR không còn hiệu lực. Không cam kết thời hạn hay số tiền hoàn.","sources":["Hủy vé và hoàn tiền"],"ms":61}
+{"question":"Đến cửa tôi phải trình gì cho nhân viên?","answer":"Đến cửa, bạn cần trình mã QR hiện tại ở đúng ghế cho nhân viên. Nếu không có mã QR, hãy hỏi lại nhân viên để được hỗ trợ.","sources":["Vé của tôi và check-in"],"ms":3489}
+{"question":"Chuyển khoản rồi thì kiểm tra thế nào?","answer":"Sau khi thực hiện chuyển khoản, bạn cần kiểm tra trạng thái thanh toán trên TicketFlow. Nếu còn chờ xác nhận, chọn \"Đọc lại trạng thái\" để xác minh. Chỉ khi TicketFlow xác nhận, chuyển khoản mới được coi là thành công.","sources":["Xác nhận thanh toán"],"ms":3384}

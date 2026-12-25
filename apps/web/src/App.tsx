@@ -15,6 +15,7 @@ import { VStack } from '@astryxdesign/core/VStack';
 import { lazy, Suspense, useEffect, useState } from 'react';
 import { demoEvents, fetchEvent, fetchEvents, formatDate, formatPrice, searchable, type DisplayEvent, type EventKind } from './catalog';
 import { useSession } from './session';
+import type { SupportAction } from './support-chat';
 
 type Catalog = { items: DisplayEvent[]; mode: 'loading' | 'live' | 'preview'; cursor: string | null };
 const initialCatalog: Catalog = { items: [], mode: 'loading', cursor: null };
@@ -24,6 +25,8 @@ const EventDialog = lazy(() => import('./EventDialog').then(module => ({ default
 const AccountDialog = lazy(() => import('./AccountDialog').then(module => ({ default: module.AccountDialog })));
 const AdminDialog = lazy(() => import('./AdminDialog').then(module => ({ default: module.AdminDialog })));
 const TicketsDialog = lazy(() => import('./TicketsDialog').then(module => ({ default: module.TicketsDialog })));
+const CheckInDialog = lazy(() => import('./CheckInDialog').then(module => ({ default: module.CheckInDialog })));
+const SupportChat = lazy(() => import('./SupportChat'));
 
 function Brand() {
   return (
@@ -54,6 +57,9 @@ function EventCard({ event, onOpen }: { event: DisplayEvent; onOpen: () => void 
           </HStack>
           <Heading level={3} weight="bold" style={{ letterSpacing: '-0.035em' }}>{event.title}</Heading>
           {(event.kind || event.location) && <Text as="p" color="secondary">{[event.kind, event.location].filter(Boolean).join(' · ')}</Text>}
+          {event.salesClosedAt && <Text size="sm" color="secondary">Đã đóng bán vé</Text>}
+          {event.description && <Text as="p" color="secondary" style={{ display: '-webkit-box', WebkitLineClamp: 3,
+            WebkitBoxOrient: 'vertical', overflow: 'hidden', overflowWrap: 'anywhere' }}>{event.description}</Text>}
           <HStack justify="between" align="center" gap={2} paddingBlockStart={2}
             style={{ borderTop: 'thin solid var(--tf-line)', marginBlockStart: 'auto', flexWrap: 'wrap' }}>
             <Text weight="bold">{formatPrice(event.priceMinor)}</Text>
@@ -76,6 +82,8 @@ export function App() {
   const user = useSession()?.user ?? null;
   const [adminOpen, setAdminOpen] = useState(false);
   const [ticketsOpen, setTicketsOpen] = useState(false);
+  const [support, setSupport] = useState<'idle' | 'open' | 'closed'>('idle');
+  const [checkInEvent, setCheckInEvent] = useState<{ id: string; title: string } | null>(null);
   const [refreshCatalog, setRefreshCatalog] = useState(0);
   const [loadingMore, setLoadingMore] = useState(false);
   const [moreFailed, setMoreFailed] = useState(false);
@@ -88,9 +96,28 @@ export function App() {
     setEvent(value);
   }
 
+  function navigateSupport(action: SupportAction) {
+    setSupport('closed');
+    if (action === 'tickets') {
+      if (user?.role === 'BUYER') setTicketsOpen(true);
+      else setAccountOpen(true);
+      return;
+    }
+    setQuery('');
+    setKind(null);
+    requestAnimationFrame(() => document.getElementById('su-kien')?.scrollIntoView({ block: 'start' }));
+  }
+
   useEffect(() => {
-    const selection = new URL(window.location.href).searchParams.get('event');
+    const url = new URL(window.location.href);
+    const selection = url.searchParams.get('event');
     if (!selection) return;
+    // Keep the event deep link, discard gateway data before navigation or sharing.
+    if (url.searchParams.has('orderId') || [...url.searchParams.keys()].some(key => key.startsWith('vnp_'))) {
+      url.search = '';
+      url.searchParams.set('event', selection);
+      window.history.replaceState(null, '', url);
+    }
     const controller = new AbortController();
     void fetchEvent(selection, controller.signal).then(value => {
       if (!controller.signal.aborted) setEvent(value);
@@ -122,7 +149,7 @@ export function App() {
   }
 
   const visible = catalog.items.filter(item => (!kind || item.kind === kind)
-    && searchable(`${item.title} ${item.kind ?? ''} ${item.location ?? ''}`).includes(searchable(query.trim())));
+    && searchable(`${item.title} ${item.kind ?? ''} ${item.location ?? ''} ${item.description ?? ''}`).includes(searchable(query.trim())));
 
   return (
     <AppShell variant="surface" height="auto" contentPadding={0}
@@ -193,13 +220,22 @@ export function App() {
           )}
         </VStack>
       </VStack>
+      <HStack style={{ position: 'fixed', zIndex: 10, insetInlineEnd: 'max(1rem, env(safe-area-inset-right))',
+        insetBlockEnd: 'max(1rem, env(safe-area-inset-bottom))' }}>
+        <Button label="Chat hỗ trợ" variant="primary" elevation="low" aria-haspopup="dialog"
+          aria-expanded={support === 'open'} onClick={() => setSupport('open')} />
+      </HStack>
       <Suspense fallback={null}>
+        {support !== 'idle' && <SupportChat open={support === 'open'} close={() => setSupport('closed')} catalog={catalog}
+          onNavigate={navigateSupport} onEvent={selected => { setSupport('closed'); openEvent(selected); }} />}
         {event && <EventDialog key={event.id} event={event} user={user} close={() => openEvent(null)}
           signIn={() => { openEvent(null); setAccountOpen(true); }} />}
         {accountOpen && <AccountDialog user={user} close={() => setAccountOpen(false)} />}
         {adminOpen && user?.role === 'ADMIN' && <AdminDialog close={() => setAdminOpen(false)}
-          onPublish={() => setRefreshCatalog(count => count + 1)} />}
+          onCatalogChange={() => setRefreshCatalog(count => count + 1)}
+          onCheckIn={selected => { setAdminOpen(false); setCheckInEvent(selected); }} />}
         {ticketsOpen && user?.role === 'BUYER' && <TicketsDialog close={() => setTicketsOpen(false)} />}
+        {checkInEvent && user?.role === 'ADMIN' && <CheckInDialog event={checkInEvent} close={() => setCheckInEvent(null)} />}
       </Suspense>
     </AppShell>
   );

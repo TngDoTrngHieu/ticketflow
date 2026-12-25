@@ -1,0 +1,11 @@
+# Apply alongside compose.yaml after starting compose.rag.yaml.
+services:
+  api:
+    networks: [default, inference]
+    environment:
+      RAG_EMBEDDING_URL: http://embedding:8080
+      RAG_GENERATOR_URL: http://generator:8080
+networks:
+  inference:
+    external: true
+    name: ticketflow-rag_default

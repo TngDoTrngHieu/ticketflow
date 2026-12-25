@@ -1,14 +1,16 @@
-import { Body, Controller, Get, Headers, HttpCode, Param, Post } from '@nestjs/common';
+import { Body, Controller, Get, Headers, HttpCode, Param, Post, Req } from '@nestjs/common';
+import type { Request } from 'express';
 import { z } from 'zod';
 import { CurrentUser, RequireRoles } from '../auth/access.guard';
 import { AuthProblem as ApiProblem } from '../auth/auth-problem';
 import type { AuthUser } from '../auth/auth.store';
 import { RateLimitService } from '../redis/rate-limit.service';
 import { PaymentService } from './payment.service';
+import { paymentMethods } from './sandbox-gateways';
 
 const uuid = z.uuid().transform(value => value.toLowerCase());
 const keyInput = z.string().regex(/^[A-Za-z0-9._~-]{1,128}$/);
-const empty = z.strictObject({});
+const checkout = z.strictObject({ provider: z.enum(['simulator', 'momo', 'vnpay']).default('simulator') });
 const result = z.strictObject({
   result: z.enum(['SUCCEEDED', 'FAILED']),
   delaySeconds: z.number().int().min(0).max(600).default(0),
@@ -32,12 +34,18 @@ export class PaymentController {
     @Param('reservationId') id: string,
     @Headers('idempotency-key') key: string | undefined,
     @Body() body: unknown,
+    @Req() request: Request,
   ) {
-    parse(empty, body === undefined ? {} : body);
+    const { provider } = parse(checkout, body === undefined ? {} : body);
     const reservationId = parse(uuid, id);
     const idempotencyKey = parse(keyInput, key);
     await this.limits.checkout(user.id);
-    return this.payments.checkout(user.id, reservationId, idempotencyKey);
+    return this.payments.checkout(user.id, reservationId, idempotencyKey, provider, request.ip);
+  }
+
+  @Get('payment-methods')
+  methods() {
+    return { items: paymentMethods() };
   }
 
   @Get('payments/:paymentId')

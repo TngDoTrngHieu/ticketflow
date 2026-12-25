@@ -3,7 +3,7 @@ import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import type { Request } from 'express';
 import { z } from 'zod';
 import { AuthProblem as ApiProblem } from '../auth/auth-problem';
-import { SimulatorWebhookService, type SimulatorEvent } from './simulator-webhook.service';
+import { PaymentResultService, type PaymentResult } from './payment-result.service';
 
 const uuid = z.uuid().transform(value => value.toLowerCase());
 const eventInput = z.strictObject({
@@ -13,7 +13,7 @@ const eventInput = z.strictObject({
   amountMinor: z.string().regex(/^[1-9][0-9]{0,18}$/),
   currency: z.string().regex(/^[A-Z]{3}$/),
   occurredAt: z.iso.datetime(),
-}) satisfies z.ZodType<SimulatorEvent>;
+}) satisfies z.ZodType<PaymentResult & { occurredAt: string }>;
 
 function validSignature(secret: string, rawBody: Buffer | undefined, timestamp?: string, signature?: string) {
   if (!rawBody || !timestamp || !/^\d{10}$/.test(timestamp) || !signature || !/^[0-9a-f]{64}$/.test(signature)) {
@@ -26,7 +26,7 @@ function validSignature(secret: string, rawBody: Buffer | undefined, timestamp?:
 
 @Controller('api/v1/payments/webhooks')
 export class SimulatorWebhookController {
-  constructor(private readonly webhook: SimulatorWebhookService) {}
+  constructor(private readonly webhook: PaymentResultService) {}
 
   @Post('simulator')
   @HttpCode(200)
